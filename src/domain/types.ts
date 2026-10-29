@@ -1,7 +1,8 @@
 /** A calendar date, YYYY-MM-DD. */
 export type IsoDate = string;
 
-export const REMINDER_KINDS = ['BEFORE', 'DUE', 'OVERDUE'] as const;
+/** BEFORE, DUE and OVERDUE follow the due date; SNOOZE is the one-off reminder the Tomorrow button schedules. */
+export const REMINDER_KINDS = ['BEFORE', 'DUE', 'OVERDUE', 'SNOOZE'] as const;
 export type ReminderKind = (typeof REMINDER_KINDS)[number];
 
 export type MuteReason = 'STOPPED' | 'DONE';
@@ -17,6 +18,16 @@ export interface PersonRecord {
   linkedAt: Date;
   /** When the person's existing issues were recorded as seen, silently; null before the first poll. */
   seededAt: Date | null;
+  /** Reminders and new-task messages are off until this instant; null when not paused. */
+  pausedUntil: Date | null;
+}
+
+/** A one-off reminder scheduled by the Tomorrow button. */
+export interface SnoozeRecord {
+  personId: string;
+  issueId: string;
+  /** The Berlin date on which it is sent, at the reminder hour. */
+  sendOn: IsoDate;
 }
 
 export interface NewPerson {
@@ -59,4 +70,6 @@ export interface BoardRecord {
   messageId: number;
   /** Hash of the board text without its footer; an edit is sent only when it changes. */
   contentHash: string;
+  /** Whether pinning succeeded; polls retry while it is false. */
+  pinned: boolean;
 }

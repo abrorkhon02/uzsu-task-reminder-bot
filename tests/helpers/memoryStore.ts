@@ -6,6 +6,7 @@ import type {
   NewReminder,
   PersonRecord,
   ReminderRecord,
+  SnoozeRecord,
 } from '../../src/domain/types';
 import { PersonConflictError, type Store } from '../../src/store/types';
 
@@ -20,6 +21,8 @@ export class MemoryStore implements Store {
   readonly boards = new Map<string, BoardRecord>();
   /** Person id of each announcement, by "chat:message". */
   readonly announced = new Map<string, string>();
+  /** Snoozes by "person:issue". */
+  readonly snoozes = new Map<string, SnoozeRecord>();
 
   findPersonByTelegramId(telegramId: number): Promise<PersonRecord | null> {
     return Promise.resolve(this.people.find((p) => p.telegramId === telegramId) ?? null);
@@ -48,6 +51,7 @@ export class MemoryStore implements Store {
       linearUserId: data.linearUserId,
       linkedAt: new Date(),
       seededAt: null,
+      pausedUntil: null,
     };
     this.people.push(record);
     return Promise.resolve(record);
@@ -64,6 +68,36 @@ export class MemoryStore implements Store {
     }
     person.telegramId = telegramId;
     return Promise.resolve(person);
+  }
+
+  setPause(personId: string, until: Date): Promise<void> {
+    const person = this.people.find((p) => p.id === personId);
+    if (person) person.pausedUntil = until;
+    return Promise.resolve();
+  }
+
+  clearPause(personId: string, expected?: Date): Promise<boolean> {
+    const person = this.people.find((p) => p.id === personId);
+    if (!person?.pausedUntil) return Promise.resolve(false);
+    if (expected && person.pausedUntil.getTime() !== expected.getTime()) return Promise.resolve(false);
+    person.pausedUntil = null;
+    return Promise.resolve(true);
+  }
+
+  scheduleSnooze(personId: string, issueId: string, sendOn: string): Promise<void> {
+    this.snoozes.set(`${personId}:${issueId}`, { personId, issueId, sendOn });
+    return Promise.resolve();
+  }
+
+  listSnoozes(personId: string, upTo: string): Promise<SnoozeRecord[]> {
+    return Promise.resolve(
+      [...this.snoozes.values()].filter((s) => s.personId === personId && s.sendOn <= upTo).sort((a, b) => a.sendOn.localeCompare(b.sendOn)),
+    );
+  }
+
+  deleteSnooze(personId: string, issueId: string): Promise<void> {
+    this.snoozes.delete(`${personId}:${issueId}`);
+    return Promise.resolve();
   }
 
   findMessageOwner(chatId: number, messageId: number): Promise<PersonRecord | null> {

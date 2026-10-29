@@ -7,6 +7,7 @@ import type {
   NewReminder,
   PersonRecord,
   ReminderRecord,
+  SnoozeRecord,
 } from '../domain/types';
 
 /** Thrown by linkTelegram when the Telegram account belongs to another person or the person has another account. */
@@ -31,6 +32,13 @@ export interface Store {
    * the account belongs to another person.
    */
   linkTelegram(personId: string, telegramId: number): Promise<PersonRecord>;
+  /** Pauses a person's reminders and new-task messages until an instant. */
+  setPause(personId: string, until: Date): Promise<void>;
+  /**
+   * Ends a pause. With `expected`, only when the stored instant is still that
+   * one. Returns whether a pause was ended, so that only one caller announces it.
+   */
+  clearPause(personId: string, expected?: Date): Promise<boolean>;
   /**
    * The person whose reminder or announcement is the message in a group
    * chat, or null when the bot posted no such message.
@@ -48,6 +56,12 @@ export interface Store {
   releaseReminder(id: string): Promise<void>;
   /** The newest delivered reminder to a person about an issue, or null. */
   findLatestReminder(personId: string, issueId: string): Promise<ReminderRecord | null>;
+
+  /** Schedules a one-off reminder for a Berlin date; a second one for the same issue replaces the first. */
+  scheduleSnooze(personId: string, issueId: string, sendOn: IsoDate): Promise<void>;
+  /** The person's snoozes scheduled for `upTo` or earlier. */
+  listSnoozes(personId: string, upTo: IsoDate): Promise<SnoozeRecord[]>;
+  deleteSnooze(personId: string, issueId: string): Promise<void>;
 
   mutedIssueIds(personId: string): Promise<Set<string>>;
   /** Idempotent: a second mute of the same issue for the same person changes nothing. */

@@ -84,10 +84,10 @@ describe('the first board', () => {
         '📋 OPERATIONS · 3 open',
         '',
         '🛠 In progress',
-        'today · Print flyers · Bekzod',
+        'Today · Print flyers · Bekzod',
         '',
         '👀 In review',
-        'no date · Pay the invoice · Amina',
+        'No date · Pay the invoice · Amina',
         '',
         '📝 To do',
         '31 Oct · Book the hall · Amina',
@@ -152,6 +152,115 @@ describe('the first board', () => {
     advance(5 * 60 * 1000);
     await h.app.poll();
     expect(posts()).toHaveLength(2);
+  });
+});
+
+describe('pinning', () => {
+  beforeEach(() => {
+    put({ id: 'i1', identifier: 'OPS-1', title: 'Book the hall', state: todo });
+  });
+
+  const pins = () => h.tg.callsOf('pinChatMessage');
+
+  it('retries a pin that was refused at the first post, silently, until it works, then stops', async () => {
+    h.tg.failNext('pinChatMessage', 400, 'Bad Request: not enough rights to pin a message', GROUP.chatId);
+    h.tg.failNext('pinChatMessage', 400, 'Bad Request: not enough rights to pin a message', GROUP.chatId);
+    await h.app.poll();
+    expect(posts()).toHaveLength(2);
+    expect((await h.store.getBoard('ops'))!.pinned).toBe(false);
+    expect((await h.store.getBoard('finance'))!.pinned).toBe(false);
+    expect(pins()).toEqual([]);
+
+    // The board text did not change; the missing pin is retried all the same.
+    advance(5 * 60 * 1000);
+    await h.app.poll();
+    expect(pins().map((c) => [c.payload.message_id, c.payload.disable_notification])).toEqual([
+      [(await h.store.getBoard('ops'))!.messageId, true],
+      [(await h.store.getBoard('finance'))!.messageId, true],
+    ]);
+    expect(edits()).toEqual([]);
+    expect(posts()).toHaveLength(2);
+    expect((await h.store.getBoard('ops'))!.pinned).toBe(true);
+    expect((await h.store.getBoard('finance'))!.pinned).toBe(true);
+
+    h.tg.reset();
+    advance(5 * 60 * 1000);
+    await h.app.poll();
+    expect(pins()).toEqual([]);
+  });
+
+  it('keeps trying at every poll while the bot may not pin', async () => {
+    for (let n = 0; n < 3; n += 1) {
+      h.tg.failNext('pinChatMessage', 400, 'Bad Request: not enough rights to pin a message');
+      h.tg.failNext('pinChatMessage', 400, 'Bad Request: not enough rights to pin a message');
+      advance(5 * 60 * 1000);
+      await h.app.poll();
+    }
+    expect((await h.store.getBoard('ops'))!.pinned).toBe(false);
+    expect(h.logs.join('').match(/board_pin_failed/g)!.length).toBeGreaterThanOrEqual(6);
+    advance(5 * 60 * 1000);
+    await h.app.poll();
+    expect((await h.store.getBoard('ops'))!.pinned).toBe(true);
+  });
+
+  it('counts "already pinned" as pinned and does not try again', async () => {
+    h.tg.failNext('pinChatMessage', 400, 'Bad Request: message is already pinned');
+    h.tg.failNext('pinChatMessage', 400, 'Bad Request: message is already pinned');
+    await h.app.poll();
+    expect((await h.store.getBoard('ops'))!.pinned).toBe(true);
+    expect((await h.store.getBoard('finance'))!.pinned).toBe(true);
+    expect(h.logs.join('')).not.toContain('board_pin_failed');
+    h.tg.reset();
+    advance(5 * 60 * 1000);
+    await h.app.poll();
+    expect(pins()).toEqual([]);
+  });
+
+  it('pins an existing board that the database holds as unpinned (the migration default), and treats a board pinned by hand as done', async () => {
+    await h.app.poll();
+    const ops = (await h.store.getBoard('ops'))!;
+    await h.store.saveBoard({ ...ops, pinned: false }, h.now.value);
+    h.tg.reset();
+    h.tg.failNext('pinChatMessage', 400, 'Bad Request: message is already pinned');
+
+    advance(5 * 60 * 1000);
+    await h.app.poll();
+
+    expect(pins().map((c) => c.payload.message_id)).toEqual([]);
+    expect(h.tg.calls.filter((c) => c.method === 'pinChatMessage')).toHaveLength(1);
+    expect((await h.store.getBoard('ops'))!.pinned).toBe(true);
+    expect(h.logs.slice(-5).join('')).not.toContain('board_pin_failed');
+  });
+
+  it('pins on an edit too when the earlier pin had failed, and posts a re-posted board unpinned first, then pinned', async () => {
+    h.tg.failNext('pinChatMessage', 400, 'Bad Request: not enough rights to pin a message');
+    await h.app.poll();
+    const first = (await h.store.getBoard('ops'))!;
+    expect(first.pinned).toBe(false);
+    h.tg.reset();
+
+    put({ id: 'i1', identifier: 'OPS-1', title: 'Book the hall', state: progress });
+    advance(5 * 60 * 1000);
+    await h.app.poll();
+    expect(edits()).toHaveLength(1);
+    expect(pins().map((c) => c.payload.message_id)).toContain(first.messageId);
+    expect((await h.store.getBoard('ops'))!.pinned).toBe(true);
+
+    // The message is deleted: the new post starts unpinned and is pinned.
+    h.tg.markGone(GROUP.chatId, first.messageId);
+    h.tg.reset();
+    h.tg.failNext('pinChatMessage', 400, 'Bad Request: not enough rights to pin a message');
+    put({ id: 'i1', identifier: 'OPS-1', title: 'Book the hall', state: review });
+    advance(5 * 60 * 1000);
+    await h.app.poll();
+    const reposted = (await h.store.getBoard('ops'))!;
+    expect(reposted.messageId).not.toBe(first.messageId);
+    expect(reposted.pinned).toBe(false);
+    h.tg.reset();
+    advance(5 * 60 * 1000);
+    await h.app.poll();
+    expect(pins().map((c) => c.payload.message_id)).toEqual([reposted.messageId]);
+    expect((await h.store.getBoard('ops'))!.pinned).toBe(true);
   });
 });
 
@@ -235,7 +344,7 @@ describe('keeping a board current', () => {
   });
 
   it('posts again when the board was stored for another topic', async () => {
-    await h.store.saveBoard({ departmentKey: 'ops', chatId: GROUP.chatId, topicId: 99, messageId: 5, contentHash: 'x' }, h.now.value);
+    await h.store.saveBoard({ departmentKey: 'ops', chatId: GROUP.chatId, topicId: 99, messageId: 5, contentHash: 'x', pinned: true }, h.now.value);
     await h.app.poll();
     expect(posts().map((c) => c.payload.message_thread_id)).toEqual([GROUP.opsTopic]);
     expect(edits()).toEqual([]);
@@ -255,7 +364,7 @@ describe('what a board contains', () => {
 
     const text = boardOf(GROUP.opsTopic);
     expect(text).toContain('📋 OPERATIONS · 1 open');
-    expect(text).toContain('📝 To do\nno date · Counted · Amina');
+    expect(text).toContain('📝 To do\nNo date · Counted · Amina');
     for (const hidden of ['Finished', 'Dropped', 'Parked', 'Not ours', 'Unowned']) {
       expect(text).not.toContain(hidden);
       expect(boardOf(GROUP.financeTopic)).not.toContain(hidden);
@@ -278,8 +387,8 @@ describe('what a board contains', () => {
     custom.linear.setIssue(makeIssue({ id: 'r', identifier: 'OPS-2', title: 'Review', assigneeId: LINEAR_IDS.amina, state: review }));
     await custom.app.poll();
     const text = plainText(String(custom.tg.callsOf('sendMessage')[0]!.payload.text));
-    expect(text).toContain('🛠 In progress\nno date · Review · Amina');
-    expect(text).toContain('👀 In review\nno date · QA · Amina');
+    expect(text).toContain('🛠 In progress\nNo date · Review · Amina');
+    expect(text).toContain('👀 In review\nNo date · QA · Amina');
   });
 
   it('sorts by due date with tasks without one last, and marks overdue ones', async () => {
@@ -290,9 +399,9 @@ describe('what a board contains', () => {
     await h.app.poll();
     expect(boardOf(GROUP.opsTopic).split('\n').slice(3, 7)).toEqual([
       '⚠️ 20 Oct · Overdue · Amina',
-      'today · Today · Amina',
+      'Today · Today · Amina',
       '20 Nov · Later · Amina',
-      'no date · No date · Amina',
+      'No date · No date · Amina',
     ]);
   });
 
@@ -312,7 +421,7 @@ describe('what a board contains', () => {
   it('cuts long titles at a word boundary within 42 characters', async () => {
     put({ id: 'long', identifier: 'OPS-1', title: 'Research prices for printing the UzSU flag and banners', state: todo });
     await h.app.poll();
-    expect(boardOf(GROUP.opsTopic).split('\n')).toContain('no date · Research prices for printing the UzSU… · Amina');
+    expect(boardOf(GROUP.opsTopic).split('\n')).toContain('No date · Research prices for printing the UzSU… · Amina');
   });
 
   it('names an assignee who is not in people.json by the Linear name, never by an email', async () => {
@@ -325,7 +434,7 @@ describe('what a board contains', () => {
     custom.linear.setIssue(makeIssue({ id: 'o', identifier: 'OPS-1', title: 'Outside help', assigneeId: 'lu-outsider', state: todo }));
     await custom.app.poll();
     const text = plainText(String(custom.tg.callsOf('sendMessage')[0]!.payload.text));
-    expect(text).toContain('no date · Outside help · Olga');
+    expect(text).toContain('No date · Outside help · Olga');
     expect(text).not.toContain('@');
   });
 

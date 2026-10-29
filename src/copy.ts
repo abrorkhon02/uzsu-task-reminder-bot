@@ -15,13 +15,16 @@ const MAX_TITLE = 200;
 export const commands = [
   { command: 'tasks', description: 'Your open Linear tasks, soonest deadline first' },
   { command: 'help', description: 'What this bot does' },
+  { command: 'pause', description: 'Pause reminders for a few days' },
+  { command: 'resume', description: 'Switch reminders back on' },
   { command: 'start', description: 'Connect your Telegram account to Linear' },
 ];
 
 export const button = {
   done: '✅ Done',
-  stop: '🔕 Stop reminding',
-  open: 'Open in Linear',
+  gotIt: '👍 Got it',
+  tomorrow: '💤 Tomorrow',
+  stop: '🔕 Stop for this task',
 };
 
 /** The bot's profile texts (plain text, set through the Bot API at startup). */
@@ -67,11 +70,14 @@ export function help(reminderHour: number, doneStateName: string): string {
     '',
     'Under each message, for the person the task is assigned to:',
     `• ${escapeHtml(button.done)} moves the task to ${bold(escapeHtml(doneStateName))} in Linear and adds a comment.`,
+    `• ${escapeHtml(button.gotIt)} only tells the group you saw it; the reminders go on.`,
+    `• ${escapeHtml(button.tomorrow)} repeats the reminder tomorrow at ${hour}:00.`,
     `• ${escapeHtml(button.stop)} switches reminders off for that task.`,
-    `• ${escapeHtml(button.open)} opens the task.`,
     '',
     'Commands:',
     '/tasks: your open tasks, soonest deadline first',
+    '/pause: no reminders and no new-task messages for 7 days, or for 1 to 14 days with /pause 3d',
+    '/resume: end the pause early',
     '/help: this message',
   ].join('\n');
 }
@@ -107,6 +113,7 @@ const KIND_LINE: Record<ReminderKind, string> = {
   BEFORE: `Due in ${DAYS_BEFORE} days`,
   DUE: 'Due today',
   OVERDUE: 'Overdue since yesterday',
+  SNOOZE: 'Snoozed from yesterday:',
 };
 
 /** The goose gets louder as the deadline gets closer. */
@@ -114,6 +121,7 @@ const KIND_HONK: Record<ReminderKind, string> = {
   BEFORE: '🪿 Honk.',
   DUE: '🪿 HONK.',
   OVERDUE: '🪿 HONK HONK.',
+  SNOOZE: '🪿 Honk.',
 };
 
 /**
@@ -127,14 +135,25 @@ export function mention(name: string, username: string, telegramId: number | nul
     : `<a href="tg://user?id=${telegramId}">${escapeHtml(oneLine(name).split(' ')[0] ?? '')}</a>`;
 }
 
-export function reminderText(kind: ReminderKind, issue: IssueSnapshot, dueDate: IsoDate, mentionHtml: string): string {
+export function reminderText(kind: ReminderKind, issue: IssueSnapshot, dueDate: IsoDate | null, mentionHtml: string): string {
   return [
     `${KIND_HONK[kind]} ${bold(KIND_LINE[kind])}`,
     mentionHtml,
     groupTaskLink(issue),
     `Team: ${escapeHtml(oneLine(issue.teamName))}`,
-    `Due: ${formatDueDate(dueDate)}`,
+    dueDate ? `Due: ${formatDueDate(dueDate)}` : 'No deadline',
   ].join('\n');
+}
+
+/** What "Got it" leaves of the message: one line, no buttons. `dueDate` undefined leaves the date out. */
+export function ackText(name: string, issue: IssueSnapshot, dueDate: IsoDate | null | undefined): string {
+  const when = dueDate === undefined ? '' : ` \u00B7 ${dueDate ? formatDueDate(dueDate) : 'no deadline'}`;
+  return `\uD83D\uDC4D ${escapeHtml(name)} saw it: ${groupTaskLink(issue)}${when}`;
+}
+
+/** What "Tomorrow" leaves of the message: one line, no buttons. */
+export function snoozedText(name: string, issue: IssueSnapshot): string {
+  return `\uD83D\uDCA4 ${escapeHtml(name)} snoozed ${groupTaskLink(issue)} until tomorrow`;
 }
 
 export function doneText(issue: IssueSnapshot, stateName: string): string {
@@ -160,6 +179,17 @@ export function newTaskText(issue: IssueSnapshot, dueDate: IsoDate | null, menti
   ].join('\n');
 }
 
+/** The post in the department topic when a person pauses; the mention puts it in their mentions. */
+export const pausedPost = (mentionHtml: string, until: IsoDate) => `\u23F8 ${mentionHtml} paused reminders until ${formatDueDate(until)}.`;
+export const resumedPost = (mentionHtml: string) => `\u25B6\uFE0F ${mentionHtml}'s reminders are back.`;
+
+export const pauseUsage = 'Use /pause for 7 days, or /pause 3d for 1 to 14 days.';
+export function pauseConfirmed(until: IsoDate, reminderHour: number): string {
+  return `Reminders are paused until ${formatDueDate(until)}, ${String(reminderHour).padStart(2, '0')}:00 Berlin time. No reminders and no new-task messages until then. /resume ends the pause early.`;
+}
+export const resumeConfirmed = 'Reminders are back on.';
+export const notPaused = 'Reminders are not paused.';
+
 export const doneComment = (name: string) => `Marked done from Telegram by ${name}.`;
 
 export const toast = {
@@ -171,6 +201,8 @@ export const toast = {
   issueGone: 'This task could not be found in Linear. Nothing was changed.',
   linearFailed: 'Linear did not answer. Nothing was changed. Please try again later.',
   stopped: 'Reminders are off for this task.',
+  acknowledged: 'Noted.',
+  snoozed: 'You will be reminded tomorrow.',
   noDoneState: (teamName: string, stateName: string) =>
     truncate(`The team ${oneLine(teamName)} has no state named ${stateName}. Nothing was changed.`, TOAST_MAX),
 };
@@ -201,7 +233,7 @@ export interface BoardSection {
 /** One task on one row: due date in bold (overdue marked), the title as the link, the assignee. */
 function boardLine(line: BoardLine, today: IsoDate): string {
   const overdue = line.dueDate !== null && line.dueDate < today;
-  const when = line.dueDate === null ? 'no date' : line.dueDate === today ? 'today' : formatDayMonth(line.dueDate);
+  const when = line.dueDate === null ? 'No date' : line.dueDate === today ? 'Today' : formatDayMonth(line.dueDate);
   return `${overdue ? '\u26A0\uFE0F ' : ''}${bold(when)} \u00B7 ${link(line.url, cutTitle(line.title))} \u00B7 ${escapeHtml(line.assignee)}`;
 }
 

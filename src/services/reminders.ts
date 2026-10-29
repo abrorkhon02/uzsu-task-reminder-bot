@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Api } from 'grammy';
 import { GrammyError } from 'grammy';
 import { reminderKeyboard } from '../bot/keyboards';
-import { mention, reminderText } from '../copy';
+import { reminderText } from '../copy';
 import { departmentOf, type DepartmentEntry, type DepartmentsConfig, type PeopleDirectory } from '../config';
 import { berlinDate, isIsoDate, isRunDue, reminderKindFor, type Clock } from '../domain/dates';
 import type { ReminderKind } from '../domain/types';
@@ -10,6 +10,7 @@ import type { LinearClient, LinearIssue } from '../linear/types';
 import { logError, type Logger } from '../logger';
 import { LAST_RUN_KEY, type Store } from '../store/types';
 import { isOpen, snapshotOf } from './issues';
+import { endExpiredPause, isPaused, mentionOf } from './pauses';
 import { loadRoster, type RosterMember } from './roster';
 
 /** After a run with failures, the next attempt waits at least this long. */
@@ -24,6 +25,8 @@ export interface RunSummary {
   noDepartment: number;
   /** People whose email Linear does not know. */
   unresolved: number;
+  /** People left out because they paused their reminders. */
+  paused: number;
   sent: number;
   /** Eligible reminders that were already sent or claimed. */
   duplicates: number;
@@ -100,7 +103,7 @@ export class ReminderService {
   private async execute(now: Date): Promise<RunSummary> {
     const { store, linear, people, logger, departments } = this.options;
     const today = berlinDate(now);
-    const summary: RunSummary = { date: today, people: 0, noDepartment: 0, unresolved: 0, sent: 0, duplicates: 0, failures: 0 };
+    const summary: RunSummary = { date: today, people: 0, noDepartment: 0, unresolved: 0, paused: 0, sent: 0, duplicates: 0, failures: 0 };
     const roster = await loadRoster({ store, linear, people, logger });
     summary.unresolved = roster.unresolved;
     summary.failures += roster.failures;
@@ -110,8 +113,15 @@ export class ReminderService {
         summary.noDepartment += 1;
         continue;
       }
-      summary.people += 1;
       try {
+        await endExpiredPause({ store, api: this.options.api, departments, logger }, member.person, member.entry, now);
+        if (isPaused(member.person, now)) {
+          // A snooze that falls into a pause is dropped, not postponed.
+          for (const snooze of await store.listSnoozes(member.person.id, today)) await store.deleteSnooze(member.person.id, snooze.issueId);
+          summary.paused += 1;
+          continue;
+        }
+        summary.people += 1;
         await this.remindPerson(member, department, departments.chatId, today, summary);
       } catch (error) {
         logError(logger, error, 'reminder_person_failed');
@@ -140,16 +150,37 @@ export class ReminderService {
       return;
     }
     const muted = await store.mutedIssueIds(person.id);
-    for (const issue of issues) {
-      if (issue.assigneeId !== person.linearUserId) continue;
+    const mine = issues.filter((issue) => issue.assigneeId === person.linearUserId);
+    // Tasks that have their regular reminder today; a snooze for the same task would only repeat it.
+    const regular = new Set<string>();
+    for (const issue of mine) {
       if (!issue.dueDate || !isOpen(issue, doneStateName) || muted.has(issue.id)) continue;
       const kind = reminderKindFor(today, issue.dueDate);
       if (!kind) continue;
+      regular.add(issue.id);
       try {
-        await this.remind(member, department.topicId, chatId, issue, kind, issue.dueDate, summary);
+        await this.remind(member, department.topicId, chatId, issue, kind, issue.dueDate, issue.dueDate, summary);
       } catch (error) {
         // One task that cannot be recorded must not stop the person's other reminders.
         logError(logger, error, 'reminder_failed');
+        summary.failures += 1;
+      }
+    }
+
+    // One-off reminders from the Tomorrow button, due today or (after a missed day) earlier.
+    const byId = new Map(mine.map((issue) => [issue.id, issue]));
+    for (const snooze of await store.listSnoozes(person.id, today)) {
+      const issue = byId.get(snooze.issueId);
+      // Done, closed, muted or reassigned since: nothing is sent.
+      if (!issue || !isOpen(issue, doneStateName) || muted.has(issue.id) || regular.has(issue.id)) {
+        await store.deleteSnooze(person.id, snooze.issueId);
+        continue;
+      }
+      try {
+        const outcome = await this.remind(member, department.topicId, chatId, issue, 'SNOOZE', today, issue.dueDate, summary);
+        if (outcome !== 'failed') await store.deleteSnooze(person.id, snooze.issueId);
+      } catch (error) {
+        logError(logger, error, 'snooze_failed');
         summary.failures += 1;
       }
     }
@@ -161,9 +192,12 @@ export class ReminderService {
     chatId: number,
     issue: LinearIssue,
     kind: ReminderKind,
-    dueDate: string,
+    /** The date of the dedup slot: the due date, or for a snooze the day it is sent. */
+    slotDate: string,
+    /** The due date the message shows; null when the task has none. */
+    shownDue: string | null,
     summary: RunSummary,
-  ): Promise<void> {
+  ): Promise<'sent' | 'duplicate' | 'forbidden' | 'failed'> {
     const { store, api, logger } = this.options;
     const { person, entry } = member;
     const snapshot = snapshotOf(issue);
@@ -171,34 +205,37 @@ export class ReminderService {
       id: randomUUID(),
       ...snapshot,
       kind,
-      dueDate,
+      dueDate: slotDate,
       personId: person.id,
       chatId,
     });
     if (!claim) {
       summary.duplicates += 1;
-      return;
+      return 'duplicate';
     }
     let messageId: number;
     try {
-      const text = reminderText(kind, snapshot, dueDate, mention(entry.name, entry.telegramUsername, person.telegramId));
-      // Notifications stay on: a reminder is meant to ping.
+      const text = reminderText(kind, snapshot, shownDue, mentionOf(person, entry));
+      // Silent for the group; the mention still lands in the assignee's mentions.
       const sent = await api.sendMessage(chatId, text, {
         message_thread_id: topicId,
-        reply_markup: reminderKeyboard(issue.id, issue.url),
+        disable_notification: true,
+        reply_markup: reminderKeyboard(issue.id),
       });
       messageId = sent.message_id;
     } catch (error) {
       await store.releaseReminder(claim.id);
       logError(logger, error, 'reminder_send_failed');
       // A bot that was removed from the group (403) cannot be helped by trying again within the day.
-      if (!(error instanceof GrammyError && error.error_code === 403)) summary.failures += 1;
-      return;
+      if (error instanceof GrammyError && error.error_code === 403) return 'forbidden';
+      summary.failures += 1;
+      return 'failed';
     }
     summary.sent += 1;
     // The message is out: the claim stays even when recording the delivery fails.
     await store.markReminderSent(claim.id, messageId, this.options.clock()).catch((error: unknown) => {
       logError(logger, error, 'reminder_mark_sent_failed');
     });
+    return 'sent';
   }
 }

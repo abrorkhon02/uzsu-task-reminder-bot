@@ -37,10 +37,12 @@ export interface BoardSummary {
   outsiders: number;
   posted: number;
   edited: number;
+  /** Boards pinned during this refresh (new boards and retries). */
+  pinned: number;
   failures: number;
 }
 
-type Outcome = 'posted' | 'edited' | 'unchanged';
+type Outcome = { result: 'posted' | 'edited' | 'unchanged'; pinned: boolean };
 
 /** The department each configured member belongs to, by lower-case email. */
 function departmentByEmail(config: DepartmentsConfig): Map<string, DepartmentEntry> {
@@ -57,6 +59,11 @@ function isGone(error: unknown): boolean {
     error.error_code === 400 &&
     /message to edit not found|MESSAGE_ID_INVALID|message can't be edited/i.test(error.description)
   );
+}
+
+/** Telegram answers 400 when the message is pinned already; that is the state wanted. */
+function isAlreadyPinned(error: unknown): boolean {
+  return error instanceof GrammyError && error.error_code === 400 && /already pinned/i.test(error.description);
 }
 
 function isNotModified(error: unknown): boolean {
@@ -105,6 +112,7 @@ export class BoardService {
       outsiders: 0,
       posted: 0,
       edited: 0,
+      pinned: 0,
       failures: 0,
     };
     for (const issue of all) {
@@ -124,8 +132,9 @@ export class BoardService {
     for (const department of departments) {
       try {
         const outcome = await this.sync(department, byDepartment.get(department.key) ?? [], today, now);
-        if (outcome === 'posted') summary.posted += 1;
-        if (outcome === 'edited') summary.edited += 1;
+        if (outcome.result === 'posted') summary.posted += 1;
+        if (outcome.result === 'edited') summary.edited += 1;
+        if (outcome.pinned) summary.pinned += 1;
       } catch (error) {
         logError(logger, error, 'board_sync_failed');
         summary.failures += 1;
@@ -175,28 +184,51 @@ export class BoardService {
     // A board stored for another chat or topic (the config moved) is not this department's message.
     const current = stored && stored.chatId === chatId && stored.topicId === topicId ? stored : null;
     if (current) {
-      if (current.contentHash === contentHash) return 'unchanged';
-      try {
-        await api.editMessageText(chatId, current.messageId, text);
-        await store.saveBoard({ ...current, contentHash }, now);
-        return 'edited';
-      } catch (error) {
-        if (isNotModified(error)) {
-          await store.saveBoard({ ...current, contentHash }, now);
-          return 'unchanged';
+      let result: Outcome['result'] = 'unchanged';
+      if (current.contentHash !== contentHash) {
+        try {
+          await api.editMessageText(chatId, current.messageId, text);
+          result = 'edited';
+        } catch (error) {
+          if (isNotModified(error)) {
+            result = 'unchanged';
+          } else if (isGone(error)) {
+            logger.info({ event: 'board_message_gone' }, 'board message is gone, posting a new one');
+            return this.post(department, text, contentHash, now);
+          } else {
+            throw error;
+          }
         }
-        if (!isGone(error)) throw error;
-        logger.info({ event: 'board_message_gone' }, 'board message is gone, posting a new one');
       }
+      // A board whose pin failed earlier is pinned now, silently.
+      const pinned = current.pinned || (await this.pin(chatId, current.messageId));
+      if (current.contentHash !== contentHash || pinned !== current.pinned) await store.saveBoard({ ...current, contentHash, pinned }, now);
+      return { result, pinned: pinned && !current.pinned };
     }
+    return this.post(department, text, contentHash, now);
+  }
 
+  /** Posts a new board and tries to pin it; it is stored unpinned when pinning fails, and retried at the next poll. */
+  private async post(department: DepartmentEntry, text: string, contentHash: string, now: Date): Promise<Outcome> {
+    const { store, api, config } = this.options;
+    const chatId = config.chatId;
+    const topicId = department.topicId;
     const sent = await api.sendMessage(chatId, text, { message_thread_id: topicId, disable_notification: true });
+    const pinned = await this.pin(chatId, sent.message_id);
+    await store.saveBoard({ departmentKey: department.key, chatId, topicId, messageId: sent.message_id, contentHash, pinned }, now);
+    return { result: 'posted', pinned };
+  }
+
+  /** Pins silently. Already pinned counts as pinned; any other refusal is logged and the pin is tried again at the next poll. */
+  private async pin(chatId: number, messageId: number): Promise<boolean> {
+    const { api, logger } = this.options;
     try {
-      await api.pinChatMessage(chatId, sent.message_id, { disable_notification: true });
+      await api.pinChatMessage(chatId, messageId, { disable_notification: true });
+      return true;
     } catch (error) {
+      if (isAlreadyPinned(error)) return true;
       logError(logger, error, 'board_pin_failed');
+      return false;
     }
-    await store.saveBoard({ departmentKey: department.key, chatId, topicId, messageId: sent.message_id, contentHash }, now);
-    return 'posted';
   }
 }

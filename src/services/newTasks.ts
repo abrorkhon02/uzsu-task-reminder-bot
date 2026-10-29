@@ -1,13 +1,14 @@
 import { GrammyError } from 'grammy';
 import type { Api } from 'grammy';
 import { reminderKeyboard } from '../bot/keyboards';
-import { mention, newTaskText } from '../copy';
+import { newTaskText } from '../copy';
 import { departmentOf, type DepartmentEntry, type DepartmentsConfig, type PeopleDirectory } from '../config';
 import { isQuietHour, type Clock } from '../domain/dates';
 import type { LinearClient, LinearIssue } from '../linear/types';
 import { logError, type Logger } from '../logger';
 import type { Store } from '../store/types';
 import { isOpen, snapshotOf } from './issues';
+import { endExpiredPause, isPaused, mentionOf } from './pauses';
 import { loadRoster, type RosterMember } from './roster';
 
 export interface NewTaskServiceOptions {
@@ -27,6 +28,8 @@ export interface NewTaskSummary {
   people: number;
   /** People left out because their department is not in config/departments.json. */
   noDepartment: number;
+  /** People left out because they paused their reminders. */
+  paused: number;
   /** People whose existing issues were recorded silently. */
   seeded: number;
   announced: number;
@@ -50,8 +53,9 @@ export class NewTaskService {
 
   async run(): Promise<NewTaskSummary> {
     const { store, linear, people, logger, clock, departments } = this.options;
-    const quiet = isQuietHour(clock());
-    const summary: NewTaskSummary = { people: 0, noDepartment: 0, seeded: 0, announced: 0, held: 0, failures: 0 };
+    const now = clock();
+    const quiet = isQuietHour(now);
+    const summary: NewTaskSummary = { people: 0, noDepartment: 0, paused: 0, seeded: 0, announced: 0, held: 0, failures: 0 };
     const roster = await loadRoster({ store, linear, people, logger });
     summary.failures += roster.failures;
     for (const member of roster.members) {
@@ -62,7 +66,8 @@ export class NewTaskService {
       }
       summary.people += 1;
       try {
-        await this.pollPerson(member, department, departments.chatId, quiet, summary);
+        await endExpiredPause({ store, api: this.options.api, departments, logger }, member.person, member.entry, now);
+        await this.pollPerson(member, department, departments.chatId, quiet, isPaused(member.person, now), summary);
       } catch (error) {
         logError(logger, error, 'new_task_poll_failed');
         summary.failures += 1;
@@ -77,6 +82,7 @@ export class NewTaskService {
     department: DepartmentEntry,
     chatId: number,
     quiet: boolean,
+    paused: boolean,
     summary: NewTaskSummary,
   ): Promise<void> {
     const { store, linear, clock, doneStateName } = this.options;
@@ -87,6 +93,12 @@ export class NewTaskService {
     if (!person.seededAt) {
       await store.seedSeen(person.id, mine.map((issue) => issue.id), clock());
       summary.seeded += 1;
+      return;
+    }
+
+    // While paused nothing is announced and nothing is forgotten: the tasks stay unseen and go out after the pause.
+    if (paused) {
+      summary.paused += 1;
       return;
     }
 
@@ -120,10 +132,11 @@ export class NewTaskService {
     const snapshot = snapshotOf(issue);
     if (!(await store.claimSeen(person.id, snapshot))) return;
     try {
-      const text = newTaskText(snapshot, issue.dueDate, mention(entry.name, entry.telegramUsername, person.telegramId));
+      const text = newTaskText(snapshot, issue.dueDate, mentionOf(person, entry));
       const sent = await api.sendMessage(chatId, text, {
         message_thread_id: topicId,
-        reply_markup: reminderKeyboard(issue.id, issue.url),
+        disable_notification: true,
+        reply_markup: reminderKeyboard(issue.id),
       });
       summary.announced += 1;
       // The buttons under the message find their person through this record.

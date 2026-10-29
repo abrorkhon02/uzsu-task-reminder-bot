@@ -10,10 +10,13 @@
 //   "Stop reminding" or after "Done".
 // - BotState: small key/value rows, for example the date of the last
 //   completed daily run.
+// - Snooze: a one-off reminder for one issue and one person, scheduled by the
+//   "Tomorrow" button for a Berlin date.
 // - SeenIssue: an issue the bot has already seen assigned to a person, so a
 //   new assignment is announced once. Rows without a snapshot were recorded
 //   silently when the person was seeded.
-// - DepartmentBoard: the Telegram message that holds a department's board.
+// - DepartmentBoard: the Telegram message that holds a department's board,
+//   and whether it is pinned yet.
 
 generator client {
   provider = "prisma-client-js"
@@ -28,6 +31,7 @@ enum ReminderKind {
   BEFORE
   DUE
   OVERDUE
+  SNOOZE
 }
 
 enum MuteReason {
@@ -44,10 +48,13 @@ model Person {
   linkedAt      DateTime @default(now()) @map("linked_at") @db.Timestamptz(3)
   // Set once the person's existing issues were recorded as seen, silently.
   seededAt      DateTime? @map("seeded_at") @db.Timestamptz(3)
+  // Set by /pause: no reminders and no new-task messages until this instant. Cleared when it passes or by /resume.
+  pausedUntil   DateTime? @map("paused_until") @db.Timestamptz(3)
 
   reminders SentReminder[]
   mutes     IssueMute[]
   seen      SeenIssue[]
+  snoozes   Snooze[]
 
   @@map("people")
 }
@@ -56,6 +63,7 @@ model SentReminder {
   id         String       @id @db.Uuid
   issueId    String       @map("issue_id") @db.VarChar(64)
   kind       ReminderKind
+  // The due date the reminder was for; for SNOOZE the Berlin date on which it was sent.
   dueDate    DateTime     @map("due_date") @db.Date
   personId   String       @map("person_id") @db.Uuid
   identifier String       @db.VarChar(32)
@@ -108,12 +116,27 @@ model SeenIssue {
   @@map("seen_issues")
 }
 
+model Snooze {
+  personId  String   @map("person_id") @db.Uuid
+  issueId   String   @map("issue_id") @db.VarChar(64)
+  // The Berlin date on which the reminder is sent, at the reminder hour.
+  sendOn    DateTime @map("send_on") @db.Date
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  person Person @relation(fields: [personId], references: [id], onDelete: Cascade)
+
+  @@id([personId, issueId])
+  @@map("snoozes")
+}
+
 model DepartmentBoard {
   departmentKey String   @id @map("department_key") @db.VarChar(32)
   chatId        BigInt   @map("chat_id")
   topicId       Int      @map("topic_id")
   messageId     Int      @map("message_id")
   contentHash   String   @map("content_hash") @db.VarChar(64)
+  // False until pinning succeeded; every poll retries while false.
+  pinned        Boolean  @default(false)
   updatedAt     DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
 
   @@map("department_boards")

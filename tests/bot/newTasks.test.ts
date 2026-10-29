@@ -95,7 +95,7 @@ describe('the first poll', () => {
 });
 
 describe('a new assignment', () => {
-  it('is posted in the department topic with the mention, the task, its team, its due date, three buttons and notifications on', async () => {
+  it('is posted in the department topic with the mention, the task, its team, its due date, four buttons and silently', async () => {
     await seeded();
     assign({ id: 'new1', identifier: 'OPS-9', title: 'Order the banners', dueDate: '2026-11-03', url: 'https://linear.app/example/issue/OPS-9' });
 
@@ -103,13 +103,14 @@ describe('a new assignment', () => {
 
     expect(ops()).toEqual(['🪿 Honk. New task for you:\n@AminaK\nOPS-9 Order the banners\nTeam: Operations\nDue: Tue 3 Nov']);
     const post = h.tg.messagesIn(GROUP.chatId, GROUP.opsTopic).find((c) => !String(c.payload.text).startsWith('<b>📋'))!;
-    expect(post.payload.disable_notification).toBeUndefined();
+    expect(post.payload.disable_notification).toBe(true);
     const message = h.tg.message(GROUP.chatId, post.messageId!);
     expect(message.html).toContain('<a href="https://linear.app/example/issue/OPS-9">OPS-9 Order the banners</a>');
     expect(message.buttons).toEqual([
       { text: '✅ Done', data: 'd:new1' },
-      { text: '🔕 Stop reminding', data: 'm:new1' },
-      { text: 'Open in Linear', url: 'https://linear.app/example/issue/OPS-9' },
+      { text: '👍 Got it', data: 'g:new1' },
+      { text: '💤 Tomorrow', data: 'z:new1' },
+      { text: '🔕 Stop for this task', data: 'm:new1' },
     ]);
   });
 
@@ -336,7 +337,7 @@ describe('the buttons of a new-task notice', () => {
     expect(await h.store.mutedIssueIds(person.id)).toEqual(new Set(['new1']));
   });
 
-  it('Stop reminding rewrites the message from the stored snapshot, without asking Linear, and keeps Open in Linear', async () => {
+  it('Stop reminding rewrites the message from the stored snapshot, without asking Linear, and removes the buttons', async () => {
     const message = await announced();
     h.linear.calls.length = 0;
 
@@ -344,7 +345,7 @@ describe('the buttons of a new-task notice', () => {
 
     const shown = h.tg.message(message.chatId, message.messageId);
     expect(shown.text).toBe('🔕 Reminders are off for this task.\nOPS-9 Order the banners');
-    expect(shown.buttons).toEqual([{ text: 'Open in Linear', url: 'https://linear.app/example/issue/OPS-9' }]);
+    expect(shown.buttons).toEqual([]);
     expect(h.linear.calls).toEqual([]);
     const person = (await h.store.findPersonByTelegramId(TG.amina.id))!;
     expect(await h.store.mutedIssueIds(person.id)).toEqual(new Set(['new1']));

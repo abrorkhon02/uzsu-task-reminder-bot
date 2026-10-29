@@ -2,12 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import type {
   BoardRecord,
+  IsoDate,
   IssueSnapshot,
   MuteReason,
   NewPerson,
   NewReminder,
   PersonRecord,
   ReminderRecord,
+  SnoozeRecord,
 } from '../domain/types';
 import { PersonConflictError, type Store } from './types';
 
@@ -22,6 +24,7 @@ function toPerson(row: PersonRow): PersonRecord {
     linearUserId: row.linearUserId,
     linkedAt: row.linkedAt,
     seededAt: row.seededAt,
+    pausedUntil: row.pausedUntil,
   };
 }
 
@@ -96,6 +99,39 @@ export class PrismaStore implements Store {
     }
     const row = await this.prisma.person.findUniqueOrThrow({ where: { id: personId } });
     return toPerson(row);
+  }
+
+  async setPause(personId: string, until: Date): Promise<void> {
+    await this.prisma.person.update({ where: { id: personId }, data: { pausedUntil: until } });
+  }
+
+  async clearPause(personId: string, expected?: Date): Promise<boolean> {
+    const result = await this.prisma.person.updateMany({
+      where: { id: personId, pausedUntil: expected ?? { not: null } },
+      data: { pausedUntil: null },
+    });
+    return result.count > 0;
+  }
+
+  async scheduleSnooze(personId: string, issueId: string, sendOn: IsoDate): Promise<void> {
+    const date = new Date(`${sendOn}T00:00:00.000Z`);
+    await this.prisma.snooze.upsert({
+      where: { personId_issueId: { personId, issueId } },
+      create: { personId, issueId, sendOn: date },
+      update: { sendOn: date },
+    });
+  }
+
+  async listSnoozes(personId: string, upTo: IsoDate): Promise<SnoozeRecord[]> {
+    const rows = await this.prisma.snooze.findMany({
+      where: { personId, sendOn: { lte: new Date(`${upTo}T00:00:00.000Z`) } },
+      orderBy: { sendOn: 'asc' },
+    });
+    return rows.map((row) => ({ personId: row.personId, issueId: row.issueId, sendOn: row.sendOn.toISOString().slice(0, 10) }));
+  }
+
+  async deleteSnooze(personId: string, issueId: string): Promise<void> {
+    await this.prisma.snooze.deleteMany({ where: { personId, issueId } });
   }
 
   async findMessageOwner(chatId: number, messageId: number): Promise<PersonRecord | null> {
@@ -239,6 +275,7 @@ export class PrismaStore implements Store {
           topicId: row.topicId,
           messageId: row.messageId,
           contentHash: row.contentHash,
+          pinned: row.pinned,
         }
       : null;
   }
@@ -249,6 +286,7 @@ export class PrismaStore implements Store {
       topicId: record.topicId,
       messageId: record.messageId,
       contentHash: record.contentHash,
+      pinned: record.pinned,
       updatedAt: at,
     };
     await this.prisma.departmentBoard.upsert({

@@ -117,6 +117,8 @@ Migrations are additive after the first deployment: the init migration is never 
 
 `20261031120000_group_reminders` moves reminders into the group. It is additive: `people.telegram_id` becomes nullable (a person can exist before pressing Start; existing rows keep their id, and the unique index is unchanged), `sent_reminders.chat_id` stores the chat of the group message, and `seen_issues.chat_id` and `seen_issues.message_id` store where a new-task message was posted, so the buttons know whose message they are under. Existing rows get NULL in the new columns. Reminders already sent in private chats keep working: their buttons are still honoured for the person whose private chat they are in. Deploy order is the same: `migrate deploy`, then `pm2 restart`.
 
+`20261101120000_snooze_pause_pinned` adds the `SNOOZE` value to the `ReminderKind` enum, the `snoozes` table (one-off reminders of the Tomorrow button), the nullable `people.paused_until` (`/pause`) and `department_boards.pinned`. It is additive and changes no existing row. Existing boards get `pinned = false`: the first poll after the restart pins each board once, or hits Telegram's "already pinned" answer, which counts as pinned, and sets the flag. A pause that is stored survives restarts; the expiry is announced by the first run or poll after its time. Deploy order: `migrate deploy`, then `pm2 restart`.
+
 ## 3. Start and update with PM2
 
 First start:
@@ -150,16 +152,18 @@ Events worth knowing:
 
 | Event | Meaning |
 |---|---|
-| `reminder_run` | One daily run finished: `date`, `people`, `noDepartment` (people with no department topic, left out), `unresolved` (emails Linear does not know), `sent`, `duplicates`, `failures`. |
+| `reminder_run` | One daily run finished: `date`, `people`, `paused`, `noDepartment` (people with no department topic, left out), `unresolved` (emails Linear does not know), `sent`, `duplicates`, `failures`. |
 | `roster_unresolved` | `count` entries of `config/people.json` have no Linear account with that email; they get no reminders. |
 | `reminder_issue_fetch_failed` | Linear could not be read for one person; the run is repeated after 10 minutes. |
 | `reminder_send_failed` | Telegram refused a message; the claim was released and the run is repeated after 10 minutes (code 403, the bot may not post in the topic, is not repeated). |
 | `linear_rate_limited` | Linear answered 429 or `RATELIMITED`; the call waited and was repeated once. |
-| `board_poll` | One board refresh finished: `departments`, `issues`, `unassigned`, `outsiders`, `posted`, `edited`, `failures` (counts only). |
+| `board_poll` | One board refresh finished: `departments`, `issues`, `unassigned`, `outsiders`, `posted`, `edited`, `pinned`, `failures` (counts only). |
 | `board_sync_failed` | One department's board could not be posted or edited; retried at the next poll. |
-| `board_pin_failed` | The board was posted but could not be pinned (the bot lacks "Pin messages"). |
+| `board_pin_failed` | A board could not be pinned (the bot lacks "Pin messages"). It is stored unpinned and the pin is retried silently at every poll, so this line repeats until the right is granted. |
+| `snooze_failed` | A snoozed reminder could not be recorded or sent; it stays scheduled and the run is repeated after 10 minutes. |
+| `pause_post_failed` | The pause or resume line could not be posted in the topic; the pause itself stands. |
 | `board_message_gone` | A board message was deleted; a new one is posted. |
-| `new_task_poll` | One new-task poll finished: `people`, `noDepartment`, `seeded`, `announced`, `held` (kept for the quiet hours), `failures`. |
+| `new_task_poll` | One new-task poll finished: `people`, `paused`, `noDepartment`, `seeded`, `announced`, `held` (kept for the quiet hours), `failures`. |
 | `new_task_send_failed` | A new-task message could not be sent; retried at the next poll (code 403, the bot may not post in the topic, is not retried). |
 | `person_linked` | A person's Telegram account was linked, by `/start` or by the first matching button press in the group. |
 | `left_unknown_chat` | The bot was added to a group or channel and left it. |
@@ -213,7 +217,7 @@ gunzip -c ~/backups/uzsu_task_reminder-YYYY-MM-DD.sql.gz | psql --dbname=uzsu_ta
 2. Group use. `/setjoingroups` must stay `Enable`d: the bot has to be added to the department group. It leaves every other group or channel it is added to.
 3. Pressing Start is optional. Reminders are posted in the group, so nobody has to open a private chat with the bot; Start only enables `/tasks` and `/help` there.
 
-Being in `config/people.json` is the only authorisation: a Telegram user whose username matches an entry can link to it, by `/start` or by pressing Done or Stop reminding on one of that person's messages in the group. Check the usernames when adding an entry, because a username can change hands; once linked, the Telegram id is what counts.
+Being in `config/people.json` is the only authorisation: a Telegram user whose username matches an entry can link to it, by `/start` or by pressing a button on one of that person's messages in the group. Check the usernames when adding an entry, because a username can change hands; once linked, the Telegram id is what counts.
 
 ### Department group
 
@@ -228,7 +232,7 @@ The bot treats a person as a department member by assignee email, so `members` m
 
 Do not remove `config/departments.json`: the bot would refuse to start.
 
-Everyone in the group sees every reminder. Done and Stop reminding answer only to the person the task is assigned to; others get "Only <first name> can do this." and nothing changes.
+Everyone in the group sees every reminder. Done, Got it, Tomorrow and Stop for this task answer only to the person the task is assigned to; others get "Only <first name> can do this." and nothing changes.
 
 ### Linear API key
 
@@ -256,7 +260,7 @@ DELETE FROM people WHERE email = 'person@example.org';
 UPDATE people SET telegram_id = NULL WHERE email = 'person@example.org';
 ```
 
-**Resume reminders after "Stop reminding".** Remove the mute row:
+**Resume reminders after "Stop for this task".** Remove the mute row:
 
 ```sql
 DELETE FROM issue_mutes

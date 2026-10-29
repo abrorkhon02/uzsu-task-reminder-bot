@@ -47,6 +47,11 @@ function textsFor(name: string): string[] {
   return texts().filter((t) => t.split('\n')[1] === name);
 }
 
+/** The labels of an inline keyboard, row by row. */
+function rows(markup: unknown): string[][] {
+  return (markup as { inline_keyboard: { text: string }[][] }).inline_keyboard.map((row) => row.map((b) => b.text));
+}
+
 function advanceDays(days: number): void {
   h.now.value = new Date(h.now.value.getTime() + days * 24 * 60 * 60 * 1000);
 }
@@ -183,7 +188,7 @@ describe('which tasks are reminded', () => {
 });
 
 describe('where reminders are posted', () => {
-  it('puts a reminder in the topic of the assignee\'s department, with the mention, three buttons and notifications on', async () => {
+  it('puts a reminder in the topic of the assignee\'s department, with the mention, four buttons in two rows, silently', async () => {
     assign({ id: 'i1', identifier: 'OPS-1', title: 'Book the hall', dueDate: DUE_TODAY, url: 'https://linear.app/example/issue/OPS-1' });
     h.linear.setIssue(makeIssue({ id: 'f1', identifier: 'FIN-1', title: 'Close the books', dueDate: DUE_TODAY, assigneeId: LINEAR_IDS.dilnoza }));
 
@@ -194,13 +199,15 @@ describe('where reminders are posted', () => {
     expect(ops).toHaveLength(1);
     expect(finance).toHaveLength(1);
     expect(String(finance[0]!.payload.text)).toContain('FIN-1 Close the books');
-    // Notifications are on: a reminder is meant to ping.
-    expect(ops[0]!.payload.disable_notification).toBeUndefined();
+    // Silent for the group; the mention is in the text.
+    expect(ops[0]!.payload.disable_notification).toBe(true);
+    expect(rows(ops[0]!.payload.reply_markup)).toEqual([['✅ Done', '👍 Got it'], ['💤 Tomorrow', '🔕 Stop for this task']]);
     const shown = h.tg.message(GROUP.chatId, ops[0]!.messageId!);
     expect(shown.buttons).toEqual([
       { text: '✅ Done', data: 'd:i1' },
-      { text: '🔕 Stop reminding', data: 'm:i1' },
-      { text: 'Open in Linear', url: 'https://linear.app/example/issue/OPS-1' },
+      { text: '👍 Got it', data: 'g:i1' },
+      { text: '💤 Tomorrow', data: 'z:i1' },
+      { text: '🔕 Stop for this task', data: 'm:i1' },
     ]);
   });
 

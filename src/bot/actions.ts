@@ -1,14 +1,15 @@
 import { Composer } from 'grammy';
 import type { DepartmentsConfig, PeopleDirectory, PersonEntry } from '../config';
 import * as copy from '../copy';
-import type { PersonRecord } from '../domain/types';
+import { addDays, berlinDate, type Clock } from '../domain/dates';
+import type { IssueSnapshot, PersonRecord } from '../domain/types';
 import { KeyedLock } from '../keyedLock';
 import type { LinearClient, LinearIssue } from '../linear/types';
 import { logError, type Logger } from '../logger';
 import { isOpen, snapshotOf } from '../services/issues';
 import { PersonConflictError, type Store } from '../store/types';
 import type { BotContext } from './context';
-import { DONE_PREFIX, openKeyboard, STOP_PREFIX } from './keyboards';
+import { DONE_PREFIX, GOT_IT_PREFIX, SNOOZE_PREFIX, STOP_PREFIX } from './keyboards';
 
 export interface ActionOptions {
   store: Store;
@@ -16,6 +17,7 @@ export interface ActionOptions {
   people: PeopleDirectory;
   logger: Logger;
   doneStateName: string;
+  clock: Clock;
   /** The department group, where reminders are posted. */
   departments: DepartmentsConfig | null;
 }
@@ -32,13 +34,13 @@ function firstName(name: string | null | undefined): string {
 }
 
 /**
- * The buttons under a reminder or a new-task message: Done and Stop
- * reminding. They sit in the department group (and still work on the
+ * The buttons under a reminder or a new-task message: Done, Got it,
+ * Tomorrow and Stop for this task. They sit in the department group (and still work on the
  * private reminders sent before reminders moved there). Only the person the
  * task is assigned to may use them.
  */
 export function actionsComposer(options: ActionOptions): Composer<BotContext> {
-  const { store, linear, people, logger, doneStateName, departments } = options;
+  const { store, linear, people, logger, doneStateName, departments, clock } = options;
   const composer = new Composer<BotContext>();
   // Two presses of Done on one issue must not both write to Linear.
   const lock = new KeyedLock();
@@ -78,15 +80,10 @@ export function actionsComposer(options: ActionOptions): Composer<BotContext> {
     return false;
   }
 
-  async function edit(
-    ctx: BotContext,
-    where: Target,
-    text: string,
-    keyboard: ReturnType<typeof openKeyboard>,
-  ): Promise<void> {
+  async function edit(ctx: BotContext, where: Target, text: string): Promise<void> {
     try {
       // Without reply_markup Telegram removes the inline keyboard.
-      await ctx.api.editMessageText(where.chatId, where.messageId, text, keyboard ? { reply_markup: keyboard } : {});
+      await ctx.api.editMessageText(where.chatId, where.messageId, text, {});
     } catch (error) {
       logError(logger, error, 'reminder_edit_failed');
     }
@@ -151,28 +148,77 @@ export function actionsComposer(options: ActionOptions): Composer<BotContext> {
     await store.muteIssue(owner.id, issue.id, 'DONE').catch((error: unknown) => {
       logError(logger, error, 'done_mute_failed');
     });
-    await edit(ctx, where, copy.doneText(snapshotOf(issue), stateName), undefined);
+    await edit(ctx, where, copy.doneText(snapshotOf(issue), stateName));
     await ctx.answerCallbackQuery({ text: alreadyDone ? copy.toast.alreadyDone : copy.toast.done });
+  }
+
+  /**
+   * What the Got it, Tomorrow and Stop buttons need: the person the message
+   * belongs to (in a private chat its owner, in the group the person it
+   * mentions), refused to anyone else, and the snapshot the message was
+   * built from. Answers the press itself when it cannot go on.
+   */
+  async function ownedMessage(
+    ctx: BotContext,
+    where: Target,
+    issueId: string,
+  ): Promise<{ owner: PersonRecord; snapshot: IssueSnapshot; name: string } | null> {
+    const owner = where.isPrivate
+      ? await store.findPersonByTelegramId(where.chatId)
+      : await store.findMessageOwner(where.chatId, where.messageId);
+    if (!owner) {
+      await ctx.answerCallbackQuery({ text: copy.toast.stale });
+      return null;
+    }
+    if (!(await allowOwner(ctx, owner))) return null;
+    const snapshot = await store.findSnapshot(owner.id, issueId);
+    if (!snapshot) {
+      await ctx.answerCallbackQuery({ text: copy.toast.stale });
+      return null;
+    }
+    return { owner, snapshot, name: firstName(people.findByEmail(owner.email)?.name) };
   }
 
   composer.callbackQuery(new RegExp(`^${STOP_PREFIX}`), async (ctx) => {
     const where = await target(ctx);
     if (!where) return;
     const issueId = ctx.callbackQuery.data.slice(STOP_PREFIX.length);
-    // The message belongs to the person it was posted for: in a private chat its owner, in the group the person it mentions.
-    const owner = where.isPrivate
-      ? await store.findPersonByTelegramId(where.chatId)
-      : await store.findMessageOwner(where.chatId, where.messageId);
-    if (!owner) {
-      await ctx.answerCallbackQuery({ text: copy.toast.stale });
-      return;
-    }
-    if (!(await allowOwner(ctx, owner))) return;
-    await store.muteIssue(owner.id, issueId, 'STOPPED');
-    // The message was built from a reminder or from a new-task announcement; either left a snapshot.
-    const snapshot = await store.findSnapshot(owner.id, issueId);
-    if (snapshot) await edit(ctx, where, copy.stoppedText(snapshot), openKeyboard(snapshot.url));
+    const found = await ownedMessage(ctx, where, issueId);
+    if (!found) return;
+    await store.muteIssue(found.owner.id, issueId, 'STOPPED');
+    await edit(ctx, where, copy.stoppedText(found.snapshot));
     await ctx.answerCallbackQuery({ text: copy.toast.stopped });
+  });
+
+  // Got it: the group is told, nothing else changes; the next reminders still come.
+  composer.callbackQuery(new RegExp(`^${GOT_IT_PREFIX}`), async (ctx) => {
+    const where = await target(ctx);
+    if (!where) return;
+    const issueId = ctx.callbackQuery.data.slice(GOT_IT_PREFIX.length);
+    const found = await ownedMessage(ctx, where, issueId);
+    if (!found) return;
+    // The due date comes from Linear when it answers; without it the line is shorter.
+    let dueDate: string | null | undefined;
+    try {
+      const issue = await linear.getIssue(issueId);
+      dueDate = issue ? issue.dueDate : undefined;
+    } catch (error) {
+      logError(logger, error, 'got_it_fetch_failed');
+    }
+    await edit(ctx, where, copy.ackText(found.name, found.snapshot, dueDate));
+    await ctx.answerCallbackQuery({ text: copy.toast.acknowledged });
+  });
+
+  // Tomorrow: a one-off reminder at the next reminder hour (see ReminderService).
+  composer.callbackQuery(new RegExp(`^${SNOOZE_PREFIX}`), async (ctx) => {
+    const where = await target(ctx);
+    if (!where) return;
+    const issueId = ctx.callbackQuery.data.slice(SNOOZE_PREFIX.length);
+    const found = await ownedMessage(ctx, where, issueId);
+    if (!found) return;
+    await store.scheduleSnooze(found.owner.id, issueId, addDays(berlinDate(clock()), 1));
+    await edit(ctx, where, copy.snoozedText(found.name, found.snapshot));
+    await ctx.answerCallbackQuery({ text: copy.toast.snoozed });
   });
 
   return composer;

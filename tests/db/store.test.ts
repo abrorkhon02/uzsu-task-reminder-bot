@@ -241,11 +241,69 @@ describe('seen issues', () => {
 describe('department boards', () => {
   it('stores and updates the message of a department', async () => {
     expect(await store.getBoard('ops')).toBeNull();
-    await store.saveBoard({ departmentKey: 'ops', chatId: -1001000000300, topicId: 11, messageId: 501, contentHash: 'h1' }, new Date());
-    await store.saveBoard({ departmentKey: 'ops', chatId: -1001000000300, topicId: 11, messageId: 502, contentHash: 'h2' }, new Date());
-    await store.saveBoard({ departmentKey: 'finance', chatId: -1001000000300, topicId: 12, messageId: 600, contentHash: 'h3' }, new Date());
-    expect(await store.getBoard('ops')).toEqual({ departmentKey: 'ops', chatId: -1001000000300, topicId: 11, messageId: 502, contentHash: 'h2' });
+    await store.saveBoard({ departmentKey: 'ops', chatId: -1001000000300, topicId: 11, messageId: 501, contentHash: 'h1', pinned: false }, new Date());
+    await store.saveBoard({ departmentKey: 'ops', chatId: -1001000000300, topicId: 11, messageId: 502, contentHash: 'h2', pinned: true }, new Date());
+    await store.saveBoard({ departmentKey: 'finance', chatId: -1001000000300, topicId: 12, messageId: 600, contentHash: 'h3', pinned: false }, new Date());
+    expect(await store.getBoard('ops')).toEqual({ departmentKey: 'ops', chatId: -1001000000300, topicId: 11, messageId: 502, contentHash: 'h2', pinned: true });
     expect((await store.getBoard('finance'))?.messageId).toBe(600);
+  });
+
+  it('starts unpinned, and keeps the flag as saved', async () => {
+    await prisma.departmentBoard.create({
+      data: { departmentKey: 'legacy', chatId: BigInt(-1001000000300), topicId: 13, messageId: 7, contentHash: 'h' },
+    });
+    expect((await store.getBoard('legacy'))?.pinned).toBe(false);
+    await store.saveBoard({ departmentKey: 'legacy', chatId: -1001000000300, topicId: 13, messageId: 7, contentHash: 'h', pinned: true }, new Date());
+    expect((await store.getBoard('legacy'))?.pinned).toBe(true);
+  });
+});
+
+describe('snoozes', () => {
+  it('schedules one reminder per person and issue, replaces it, lists those due and deletes them', async () => {
+    const owner = await person();
+    const other = await person(7002, 'bek@example.org');
+    await store.scheduleSnooze(owner.id, 'i1', '2026-10-29');
+    await store.scheduleSnooze(owner.id, 'i1', '2026-10-30');
+    await store.scheduleSnooze(owner.id, 'i2', '2026-10-28');
+    await store.scheduleSnooze(other.id, 'i1', '2026-10-29');
+
+    expect(await store.listSnoozes(owner.id, '2026-10-29')).toEqual([{ personId: owner.id, issueId: 'i2', sendOn: '2026-10-28' }]);
+    expect((await store.listSnoozes(owner.id, '2026-10-30')).map((s) => `${s.issueId}@${s.sendOn}`)).toEqual(['i2@2026-10-28', 'i1@2026-10-30']);
+    await store.deleteSnooze(owner.id, 'i1');
+    expect((await store.listSnoozes(owner.id, '2099-01-01')).map((s) => s.issueId)).toEqual(['i2']);
+    expect(await store.listSnoozes(other.id, '2099-01-01')).toHaveLength(1);
+  });
+
+  it('goes with the person', async () => {
+    const owner = await person();
+    await store.scheduleSnooze(owner.id, 'i1', '2026-10-29');
+    await prisma.person.delete({ where: { id: owner.id } });
+    expect(await prisma.snooze.count()).toBe(0);
+  });
+
+  it('keeps a SNOOZE reminder of the same issue on different days apart', async () => {
+    const owner = await person();
+    expect(await store.claimReminder(reminder(owner.id, { kind: 'SNOOZE', dueDate: '2026-10-29' }))).not.toBeNull();
+    expect(await store.claimReminder(reminder(owner.id, { kind: 'SNOOZE', dueDate: '2026-10-29' }))).toBeNull();
+    expect(await store.claimReminder(reminder(owner.id, { kind: 'SNOOZE', dueDate: '2026-10-30' }))).not.toBeNull();
+  });
+});
+
+describe('pauses', () => {
+  it('stores the end of a pause and clears it once, optionally only when it is still the expected instant', async () => {
+    const owner = await person();
+    expect(owner.pausedUntil).toBeNull();
+    const until = new Date('2026-11-04T08:00:00.000Z');
+    await store.setPause(owner.id, until);
+    expect((await store.findPersonByEmail(owner.email))?.pausedUntil).toEqual(until);
+
+    expect(await store.clearPause(owner.id, new Date('2026-11-05T08:00:00.000Z'))).toBe(false);
+    expect(await store.clearPause(owner.id, until)).toBe(true);
+    expect(await store.clearPause(owner.id, until)).toBe(false);
+    expect(await store.clearPause(owner.id)).toBe(false);
+    await store.setPause(owner.id, until);
+    expect(await store.clearPause(owner.id)).toBe(true);
+    expect((await store.findPersonByEmail(owner.email))?.pausedUntil).toBeNull();
   });
 });
 

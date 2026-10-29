@@ -122,8 +122,8 @@ export function createApp(options: AppOptions): App {
       }),
     );
   }
-  bot.use(actionsComposer({ ...shared, departments: options.departments ?? null }));
-  bot.use(privateComposer({ ...shared, clock, reminderHour: options.reminderHour }));
+  bot.use(actionsComposer({ ...shared, clock, departments: options.departments ?? null }));
+  bot.use(privateComposer({ ...shared, clock, reminderHour: options.reminderHour, departments: options.departments ?? null }));
   // Any other button press, for example one on a very old message.
   bot.on('callback_query', async (ctx) => {
     await ctx.answerCallbackQuery({ text: toast.stale });

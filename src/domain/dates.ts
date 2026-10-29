@@ -104,6 +104,20 @@ export function formatDueDate(date: IsoDate): string {
   return `${WEEKDAYS[time.getUTCDay()]} ${time.getUTCDate()} ${MONTHS[time.getUTCMonth()]}`;
 }
 
+/**
+ * The instant at which the Berlin clock shows `hour`:00 on `date`. Used for
+ * the end of a pause, which is the reminder hour of its last day.
+ */
+export function berlinInstant(date: IsoDate, hour: number): Date {
+  const [year, month, day] = date.split('-').map(Number) as [number, number, number];
+  // Berlin is UTC+1 (CET) or UTC+2 (CEST); the offset whose wall clock matches is the right one.
+  for (const offset of [1, 2]) {
+    const candidate = new Date(Date.UTC(year, month - 1, day, hour - offset));
+    if (berlinDate(candidate) === date && berlinMinutesOfDay(candidate) === hour * 60) return candidate;
+  }
+  return new Date(Date.UTC(year, month - 1, day, hour - 1));
+}
+
 /** A due date as day and month: "31 Oct". */
 export function formatDayMonth(date: IsoDate): string {
   const time = new Date(utcMidnight(date));

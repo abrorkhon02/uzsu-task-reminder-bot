@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   addDays,
   berlinDate,
+  berlinInstant,
+  formatDayMonth,
   berlinMinutesOfDay,
   daysBetween,
   formatDueDate,
@@ -196,5 +198,25 @@ describe('isQuietHour', () => {
     ['2026-10-24T20:00:00Z', true, '22:00 CEST'],
   ])('%s is quiet: %s (%s)', (iso, quiet) => {
     expect(isQuietHour(new Date(iso))).toBe(quiet);
+  });
+});
+
+describe('berlinInstant', () => {
+  it('is the instant the Berlin clock shows the hour on the date, in winter and summer time', () => {
+    expect(berlinInstant('2026-11-04', 9).toISOString()).toBe('2026-11-04T08:00:00.000Z');
+    expect(berlinInstant('2026-07-15', 9).toISOString()).toBe('2026-07-15T07:00:00.000Z');
+    // The day summer time ends (25 October 2026): 09:00 is already CET.
+    expect(berlinInstant('2026-10-25', 9).toISOString()).toBe('2026-10-25T08:00:00.000Z');
+    // The day it starts (29 March 2026): 09:00 is CEST.
+    expect(berlinInstant('2026-03-29', 9).toISOString()).toBe('2026-03-29T07:00:00.000Z');
+    expect(berlinTime(berlinInstant('2026-11-04', 23))).toBe('23:00');
+    expect(berlinTime(berlinInstant('2026-08-01', 0))).toBe('00:00');
+  });
+});
+
+describe('formatDayMonth', () => {
+  it('writes day and month only', () => {
+    expect(formatDayMonth('2026-10-31')).toBe('31 Oct');
+    expect(formatDayMonth('2026-11-05')).toBe('5 Nov');
   });
 });

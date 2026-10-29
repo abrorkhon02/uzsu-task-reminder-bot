@@ -155,12 +155,13 @@ describe('/help and other messages', () => {
 });
 
 describe('the reminder message', () => {
-  it('carries three buttons: Done, Stop reminding and a link to the issue', async () => {
+  it('carries four buttons: Done, Got it, Tomorrow and Stop for this task, and no link button', async () => {
     const message = await remindedAmina({ url: 'https://linear.app/example/issue/OPS-1/pay-the-invoice' });
     expect(message.buttons).toEqual([
       { text: '✅ Done', data: 'd:i1' },
-      { text: '🔕 Stop reminding', data: 'm:i1' },
-      { text: 'Open in Linear', url: 'https://linear.app/example/issue/OPS-1/pay-the-invoice' },
+      { text: '👍 Got it', data: 'g:i1' },
+      { text: '💤 Tomorrow', data: 'z:i1' },
+      { text: '🔕 Stop for this task', data: 'm:i1' },
     ]);
     expect(message.html).toContain('<a href="https://linear.app/example/issue/OPS-1/pay-the-invoice">OPS-1 Pay the invoice</a>');
   });
@@ -350,7 +351,7 @@ describe('Done', () => {
     expect(h.linear.issues.get('i1')!.state.name).toBe('In Progress');
     expect(h.tg.answers).toEqual([{ text: 'The team Design has no state named In Review. Nothing was changed.', alert: true }]);
     expect(h.tg.callsOf('editMessageText')).toEqual([]);
-    expect(h.tg.message(message.chatId, message.messageId).buttons).toHaveLength(3);
+    expect(h.tg.message(message.chatId, message.messageId).buttons).toHaveLength(4);
     const person = (await h.store.findPersonByTelegramId(TG.amina.id))!;
     expect(await h.store.mutedIssueIds(person.id)).toEqual(new Set());
   });
@@ -431,14 +432,14 @@ describe('reassignment', () => {
 });
 
 describe('Stop reminding', () => {
-  it('mutes the task for that person, edits the message and keeps only Open in Linear', async () => {
+  it('mutes the task for that person and edits the message down to the text, with no buttons', async () => {
     const message = await remindedAmina({ url: 'https://linear.app/example/issue/OPS-1' });
 
     await press(h, TG.amina, message, 'm:i1');
 
     const shown = h.tg.message(message.chatId, message.messageId);
     expect(shown.text).toBe('🔕 Reminders are off for this task.\nOPS-1 Pay the invoice');
-    expect(shown.buttons).toEqual([{ text: 'Open in Linear', url: 'https://linear.app/example/issue/OPS-1' }]);
+    expect(shown.buttons).toEqual([]);
     expect(h.tg.answers).toEqual([{ text: 'Reminders are off for this task.', alert: false }]);
     expect(h.linear.writes).toEqual([]);
     expect(h.linear.callsOf('getIssue')).toEqual([]);
@@ -483,7 +484,7 @@ describe('Stop reminding', () => {
     expect(await h.store.mutedIssueIds(amina.id)).toEqual(new Set());
     const bek = (await h.store.findPersonByTelegramId(TG.bek.id))!;
     expect(await h.store.mutedIssueIds(bek.id)).toEqual(new Set());
-    expect(h.tg.message(message.chatId, message.messageId).buttons).toHaveLength(3);
+    expect(h.tg.message(message.chatId, message.messageId).buttons).toHaveLength(4);
   });
 
   it('says the button is out of date when the bot has no record of the message', async () => {
@@ -625,7 +626,7 @@ describe('groups and channels', () => {
 describe('command menu', () => {
   it('is written once for every private chat, and not rewritten when it is current', async () => {
     expect(await h.app.syncCommands()).toBe(true);
-    expect(h.tg.commands.all_private_chats!.map((c) => c.command)).toEqual(['tasks', 'help', 'start']);
+    expect(h.tg.commands.all_private_chats!.map((c) => c.command)).toEqual(['tasks', 'help', 'pause', 'resume', 'start']);
     expect(await h.app.syncCommands()).toBe(false);
     expect(h.tg.callsOf('setMyCommands')).toHaveLength(1);
   });
