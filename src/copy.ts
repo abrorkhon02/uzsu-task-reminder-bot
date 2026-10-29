@@ -39,7 +39,7 @@ export function welcome(name: string, email: string, reminderHour: number): stri
   return [
     `Hello, ${escapeHtml(name)}. This chat is now connected to your Linear account (${escapeHtml(email)}).`,
     '',
-    `Every day at ${hour}:00 (Berlin time) you get a message for each of your Linear tasks that is due in ${DAYS_BEFORE} days, due today, or overdue since yesterday.`,
+    `Every day at ${hour}:00 (Berlin time) a message for each of your Linear tasks that is due in ${DAYS_BEFORE} days, due today, or overdue since yesterday is posted in your department's topic of the group, with a mention of you. Pressing Start is optional; it only lets you use /tasks here.`,
     '',
     'Use /tasks to see your open tasks and /help for more.',
   ].join('\n');
@@ -63,9 +63,9 @@ export function help(reminderHour: number, doneStateName: string): string {
   const hour = String(reminderHour).padStart(2, '0');
   return [
     bold('Task reminders'),
-    `Every day at ${hour}:00 (Berlin time) this bot sends one message per Linear task that is due in ${DAYS_BEFORE} days, due today, or overdue since yesterday.`,
+    `Every day at ${hour}:00 (Berlin time) this bot posts one message per Linear task that is due in ${DAYS_BEFORE} days, due today, or overdue since yesterday, in your department's topic of the group, and mentions the person the task is assigned to. New tasks are announced there too.`,
     '',
-    'Under each reminder:',
+    'Under each message, for the person the task is assigned to:',
     `• ${escapeHtml(button.done)} moves the task to ${bold(escapeHtml(doneStateName))} in Linear and adds a comment.`,
     `• ${escapeHtml(button.stop)} switches reminders off for that task.`,
     `• ${escapeHtml(button.open)} opens the task.`,
@@ -111,9 +111,21 @@ const KIND_HONK: Record<ReminderKind, string> = {
   OVERDUE: '🪿 HONK HONK.',
 };
 
-export function reminderText(kind: ReminderKind, issue: IssueSnapshot, dueDate: IsoDate): string {
+/**
+ * Mentions the assignee on a line of their own: by Telegram id once it is
+ * known (the mention keeps notifying after a username change), by username
+ * before that.
+ */
+export function mention(name: string, username: string, telegramId: number | null): string {
+  return telegramId === null
+    ? `@${escapeHtml(username)}`
+    : `<a href="tg://user?id=${telegramId}">${escapeHtml(oneLine(name))}</a>`;
+}
+
+export function reminderText(kind: ReminderKind, issue: IssueSnapshot, dueDate: IsoDate, mentionHtml: string): string {
   return [
     `${KIND_HONK[kind]} ${bold(KIND_LINE[kind])}`,
+    mentionHtml,
     taskLink(issue),
     `Team: ${escapeHtml(oneLine(issue.teamName))}`,
     `Due: ${formatDueDate(dueDate)}`,
@@ -133,9 +145,10 @@ export function stoppedText(issue: Pick<IssueSnapshot, 'identifier' | 'title' | 
   return [`🔕 ${bold('Reminders are off for this task.')}`, taskLink(issue)].join('\n');
 }
 
-export function newTaskText(issue: IssueSnapshot, dueDate: IsoDate | null): string {
+export function newTaskText(issue: IssueSnapshot, dueDate: IsoDate | null, mentionHtml: string): string {
   return [
     `\uD83E\uDEBF Honk. ${bold('New task for you:')}`,
+    mentionHtml,
     taskLink(issue),
     `Team: ${escapeHtml(oneLine(issue.teamName))}`,
     dueDate ? `Due: ${formatDueDate(dueDate)}` : 'No deadline',
@@ -145,11 +158,11 @@ export function newTaskText(issue: IssueSnapshot, dueDate: IsoDate | null): stri
 export const doneComment = (name: string) => `Marked done from Telegram by ${name}.`;
 
 export const toast = {
-  notForYou,
   stale: 'This button is out of date.',
   done: 'Marked as done in Linear.',
   alreadyDone: 'This task is already done in Linear.',
-  notAssignee: 'This task is no longer assigned to you. Nothing was changed.',
+  /** Refusal for anyone but the person the task is assigned to. */
+  only: (firstName: string) => truncate(`Only ${firstName} can do this.`, TOAST_MAX),
   issueGone: 'This task could not be found in Linear. Nothing was changed.',
   linearFailed: 'Linear did not answer. Nothing was changed. Please try again later.',
   stopped: 'Reminders are off for this task.',

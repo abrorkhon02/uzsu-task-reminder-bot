@@ -33,11 +33,11 @@ export interface ApiCall {
 }
 
 /** Tags the bot may use in HTML parse mode. */
-const ALLOWED_TAG = /^<(\/?)(b|i|code)>$|^<a href="https:\/\/[^"<>]+">$|^<\/a>$/;
+const ALLOWED_TAG = /^<(\/?)(b|i|code)>$|^<a href="(?:https:\/\/[^"<>]+|tg:\/\/user\?id=\d+)">$|^<\/a>$/;
 
 /**
  * Checks text as Telegram's HTML parser would for the subset the bot uses:
- * only b, i, code and https links, balanced, and no bare "<", ">" or "&".
+ * only b, i, code, https links and tg://user mentions, balanced, and no bare "<", ">" or "&".
  * Returns a description of the first problem, or null.
  */
 export function htmlProblem(text: string): string | null {
@@ -84,6 +84,8 @@ export interface ShownMessage {
   /** The text as the reader sees it. */
   text: string;
   buttons: ShownButton[];
+  /** The topic the message is in, for a group message. */
+  threadId?: number;
 }
 
 function inlineButtons(markup: unknown): ShownButton[] {
@@ -200,12 +202,18 @@ export class TelegramStub {
     if (method !== 'sendMessage' && method !== 'editMessageText') return;
     const chatId = payload.chat_id as number;
     const messageId = (sentId ?? payload.message_id) as number;
+    const existing = this.shown.get(`${chatId}:${messageId}`);
     this.shown.set(`${chatId}:${messageId}`, {
       chatId,
       messageId,
       html: String(payload.text),
       text: plainText(String(payload.text)),
       buttons: inlineButtons(payload.reply_markup),
+      ...(existing?.threadId !== undefined
+        ? { threadId: existing.threadId }
+        : typeof payload.message_thread_id === 'number'
+          ? { threadId: payload.message_thread_id }
+          : {}),
     });
   }
 
@@ -237,6 +245,28 @@ export class TelegramStub {
   /** Messages delivered to a chat (failed attempts excluded). */
   messagesTo(chatId: number): ApiCall[] {
     return this.callsOf('sendMessage').filter((c) => c.payload.chat_id === chatId);
+  }
+
+  /** Messages delivered to one topic of a group chat. */
+  messagesIn(chatId: number, topicId: number): ApiCall[] {
+    return this.messagesTo(chatId).filter((c) => c.payload.message_thread_id === topicId);
+  }
+
+  /**
+   * Texts posted in one topic as the reader sees them, department boards
+   * (which start with the clipboard icon) left out.
+   */
+  textsIn(chatId: number, topicId: number): string[] {
+    return this.messagesIn(chatId, topicId)
+      .map((c) => plainText(String(c.payload.text)))
+      .filter((t) => !t.startsWith('📋'));
+  }
+
+  /** The newest message the bot posted in a topic, as the chat shows it now. */
+  latestIn(chatId: number, topicId: number): ShownMessage {
+    const sent = this.messagesIn(chatId, topicId).at(-1);
+    if (!sent?.messageId) throw new Error(`nothing posted in topic ${topicId}`);
+    return this.message(chatId, sent.messageId);
   }
 
   /** Texts sent to a chat as the reader sees them. */
@@ -317,6 +347,27 @@ export function privateCallback(from: User, data: string, onMessage: number): Up
         chat: { id: from.id, type: 'private', first_name: from.first_name },
         from: BOT_INFO,
         text: 'reminder',
+      },
+    },
+  };
+}
+
+/** A button press on a message of a supergroup. */
+export function groupCallback(from: User, chatId: number, data: string, onMessage: number, threadId?: number): Update {
+  return {
+    update_id: updateId++,
+    callback_query: {
+      id: `cb${updateId}`,
+      from,
+      chat_instance: `group${chatId}`,
+      data,
+      message: {
+        message_id: onMessage,
+        date: 0,
+        chat: { id: chatId, type: 'supergroup', title: 'Some group' },
+        from: BOT_INFO,
+        text: 'reminder',
+        ...(threadId ? { message_thread_id: threadId, is_topic_message: true } : {}),
       },
     },
   };

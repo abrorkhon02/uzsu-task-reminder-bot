@@ -43,14 +43,21 @@ function deps(over: Partial<SmokeDeps> & { services?: Partial<SmokeServices>; li
   };
 }
 
+const oneGroup = () =>
+  parseDepartments({
+    chatId: -1001000000300,
+    departments: [{ key: 'ops', name: 'Operations', emoji: 'x', topicId: 11, members: ['a@example.org'] }],
+  });
+
 describe('runSmoke', () => {
   it('passes every check on a healthy setup', async () => {
-    const results = await runSmoke(deps());
+    const results = await runSmoke(deps({ readDepartments: oneGroup }));
     expect(results.map(formatResult)).toEqual([
       'PASS environment: all required variables are set and well-formed',
       'PASS people config: 1 people listed',
-      'PASS departments config: not configured, the boards and the group are off',
+      'PASS departments config: 1 departments in one group',
       'PASS telegram getMe: @reminder_test_bot',
+      'PASS department group membership: administrator, may pin and delete messages',
       'PASS linear viewer: the API key is accepted',
       'PASS done state in Linear: In Review exists in 1 of 2 teams; the Done button refuses in: Design',
       'PASS database reachable: answered',
@@ -59,12 +66,16 @@ describe('runSmoke', () => {
     expect(results.every((r) => r.ok)).toBe(true);
   });
 
+  it('fails when departments.json is absent, because reminders are posted in the department topics', async () => {
+    const results = await runSmoke(deps());
+    expect(formatResult(results[2]!)).toBe(
+      'FAIL departments config: config/departments.json is missing; reminders are posted in the department topics',
+    );
+    expect(results.some((r) => r.name === 'department group membership')).toBe(false);
+  });
+
   describe('with a department group', () => {
-    const group = () =>
-      parseDepartments({
-        chatId: -1001000000300,
-        departments: [{ key: 'ops', name: 'Operations', emoji: 'x', topicId: 11, members: ['a@example.org'] }],
-      });
+    const group = oneGroup;
 
     it('checks the configuration and the bot\'s rights in the group, asking for the bot itself', async () => {
       const asked: [number, number][] = [];

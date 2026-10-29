@@ -38,7 +38,8 @@ enum MuteReason {
 model Person {
   id            String   @id @db.Uuid
   email         String   @unique @db.VarChar(254)
-  telegramId    BigInt   @unique @map("telegram_id")
+  // Null until the person presses /start or a button in the group; many rows may be null.
+  telegramId    BigInt?  @unique @map("telegram_id")
   linearUserId  String   @map("linear_user_id") @db.VarChar(64)
   linkedAt      DateTime @default(now()) @map("linked_at") @db.Timestamptz(3)
   // Set once the person's existing issues were recorded as seen, silently.
@@ -61,6 +62,8 @@ model SentReminder {
   title      String       @db.VarChar(512)
   url        String       @db.VarChar(1024)
   teamName   String       @map("team_name") @db.VarChar(128)
+  // The group chat the reminder was posted in; null for reminders sent privately before.
+  chatId     BigInt?      @map("chat_id")
   claimedAt  DateTime     @default(now()) @map("claimed_at") @db.Timestamptz(3)
   sentAt     DateTime?    @map("sent_at") @db.Timestamptz(3)
   messageId  Int?         @map("message_id")
@@ -69,6 +72,7 @@ model SentReminder {
 
   @@unique([personId, issueId, kind, dueDate], map: "sent_reminders_person_issue_kind_due_key")
   @@index([personId, issueId])
+  @@index([chatId, messageId])
   @@map("sent_reminders")
 }
 
@@ -93,10 +97,14 @@ model SeenIssue {
   title       String?  @db.VarChar(512)
   url         String?  @db.VarChar(1024)
   teamName    String?  @map("team_name") @db.VarChar(128)
+  // Where the announcement was posted, for the buttons under it.
+  chatId      BigInt?  @map("chat_id")
+  messageId   Int?     @map("message_id")
 
   person Person @relation(fields: [personId], references: [id], onDelete: Cascade)
 
   @@id([personId, issueId])
+  @@index([chatId, messageId])
   @@map("seen_issues")
 }
 

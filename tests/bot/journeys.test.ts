@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   createHarness,
+  GROUP,
   LINEAR_IDS,
   link,
   makeIssue,
@@ -12,7 +13,7 @@ import {
   usingPrisma,
   type Harness,
 } from '../helpers/harness';
-import { botMembership, groupText, privateText, user } from '../helpers/telegram';
+import { botMembership, groupText, privateCallback, privateText, user } from '../helpers/telegram';
 
 const TODAY = '2026-10-28';
 
@@ -28,13 +29,16 @@ function assign(spec: Parameters<typeof makeIssue>[0], to: string = LINEAR_IDS.a
   h.linear.setIssue(makeIssue({ assigneeId: to, ...spec }));
 }
 
-/** Links Amina, gives her one task due today and runs the daily job; returns the reminder as the chat shows it. */
+/**
+ * Links Amina, gives her one task due today and runs the daily job; returns
+ * her reminder as the Operations topic shows it.
+ */
 async function remindedAmina(spec: Partial<Parameters<typeof makeIssue>[0]> = {}) {
   await link(h, TG.amina);
   assign({ id: 'i1', identifier: 'OPS-1', title: 'Pay the invoice', dueDate: TODAY, ...spec });
   h.tg.reset();
   await h.app.reminders.run();
-  return h.tg.latestShown(TG.amina.id);
+  return h.tg.latestIn(GROUP.chatId, GROUP.opsTopic);
 }
 
 describe('/start', () => {
@@ -49,6 +53,19 @@ describe('/start', () => {
     expect(greeting).toContain('(Amina.Karimova@example.org)');
     expect(greeting).toContain('Every day at 09:00 (Berlin time)');
     expect(h.tg.textsTo(TG.amina.id)).toHaveLength(1);
+  });
+
+  it('is optional: a person the reminder run already knows is linked without another Linear lookup', async () => {
+    await h.app.reminders.run(); // creates everyone in people.json, without a Telegram id
+    expect((await h.store.findPersonByEmail('amina.karimova@example.org'))!.telegramId).toBeNull();
+    h.linear.calls.length = 0;
+
+    await link(h, TG.amina);
+
+    expect(h.linear.callsOf('findUserByEmail')).toEqual([]);
+    expect(h.tg.lastTextTo(TG.amina.id)).toContain('Hello, Amina Karimova.');
+    expect((await h.store.findPersonByTelegramId(TG.amina.id))!.linearUserId).toBe(LINEAR_IDS.amina);
+    expect(await h.store.listPeople()).toHaveLength(3);
   });
 
   it('greets a linked executive again without another Linear lookup or a second link', async () => {
@@ -165,7 +182,7 @@ describe('the reminder message', () => {
 
   it('keeps a long title on one line and within the message limit', async () => {
     const message = await remindedAmina({ title: `${'word '.repeat(300)}\nsecond line` });
-    expect(message.text.split('\n')).toHaveLength(4);
+    expect(message.text.split('\n')).toHaveLength(5);
     expect(message.text.length).toBeLessThan(500);
   });
 });
@@ -181,7 +198,7 @@ describe('Done', () => {
       { kind: 'comment', issueId: 'i1', value: 'Marked done from Telegram by Amina Karimova.' },
     ]);
     expect(h.linear.issues.get('i1')!.state.name).toBe('In Review');
-    const shown = h.tg.message(TG.amina.id, message.messageId);
+    const shown = h.tg.message(message.chatId, message.messageId);
     expect(shown.text).toBe('✅ Done\nOPS-1 Pay the invoice\nTeam: Operations\nMoved to In Review in Linear. No more reminders for this task.');
     expect(shown.buttons).toEqual([]);
     expect(h.tg.answers).toEqual([{ text: 'Marked as done in Linear.', alert: false }]);
@@ -209,46 +226,119 @@ describe('Done', () => {
     expect(h.linear.writes[0]).toEqual({ kind: 'state', issueId: 'i1', value: 'in review' });
   });
 
-  it('refuses when the presser is a linked executive who is not the assignee, and changes nothing', async () => {
+  it('refuses another member, linked or not, with a short toast, and changes nothing', async () => {
     const message = await remindedAmina();
     await link(h, TG.bek);
     h.tg.reset();
 
-    // Bek presses the button; the callback names Amina's task.
+    // Bek (linked) and Dilnoza (never pressed /start) press the button under Amina's reminder.
     await press(h, TG.bek, message, 'd:i1');
+    await press(h, TG.dilnoza, message, 'd:i1');
 
     expect(h.linear.writes).toEqual([]);
     expect(h.linear.issues.get('i1')!.state.name).toBe('In Progress');
-    expect(h.tg.answers).toEqual([{ text: 'This task is no longer assigned to you. Nothing was changed.', alert: true }]);
+    expect(h.tg.answers).toEqual([
+      { text: 'Only Amina can do this.', alert: false },
+      { text: 'Only Amina can do this.', alert: false },
+    ]);
     expect(h.tg.callsOf('editMessageText')).toEqual([]);
     const amina = (await h.store.findPersonByTelegramId(TG.amina.id))!;
     expect(await h.store.mutedIssueIds(amina.id)).toEqual(new Set());
+    // Pressing someone else's button links nobody.
+    expect((await h.store.findPersonByEmail('dilnoza@example.org'))?.telegramId ?? null).toBeNull();
   });
 
   it('refuses when the task was reassigned to someone else after the reminder', async () => {
     const message = await remindedAmina();
     assign({ id: 'i1', identifier: 'OPS-1', dueDate: TODAY }, LINEAR_IDS.bek);
+    await h.app.reminders.run(); // Bek's person row now exists
     h.tg.reset();
 
     await press(h, TG.amina, message, 'd:i1');
 
     expect(h.linear.writes).toEqual([]);
-    expect(h.tg.answers[0]!.text).toBe('This task is no longer assigned to you. Nothing was changed.');
+    expect(h.tg.answers[0]!.text).toBe('Only Bekzod can do this.');
     expect(h.tg.callsOf('editMessageText')).toEqual([]);
     expect(h.linear.issues.get('i1')!.state.name).toBe('In Progress');
   });
 
-  it('refuses a stranger and an unlinked configured person', async () => {
+  it('refuses a stranger and an unassigned task\'s presser alike', async () => {
     const message = await remindedAmina();
     h.tg.reset();
     await press(h, TG.stranger, message, 'd:i1');
-    await press(h, TG.bek, message, 'd:i1'); // in the config, never pressed /start
-    expect(h.tg.answers).toEqual([
-      { text: 'This bot is for UzSU Germany executives only.', alert: true },
-      { text: 'This bot is for UzSU Germany executives only.', alert: true },
-    ]);
+    await press(h, TG.noUsername, message, 'd:i1');
+    expect(h.tg.answers.map((a) => a.text)).toEqual(['Only Amina can do this.', 'Only Amina can do this.']);
     expect(h.linear.writes).toEqual([]);
-    expect(h.linear.callsOf('getIssue')).toEqual([]);
+
+    h.linear.setIssue(makeIssue({ id: 'i1', identifier: 'OPS-1', dueDate: TODAY, assigneeId: null }));
+    h.tg.reset();
+    await press(h, TG.amina, message, 'd:i1');
+    expect(h.tg.answers.map((a) => a.text)).toEqual(['Only the assignee can do this.']);
+    expect(h.linear.writes).toEqual([]);
+  });
+
+  describe('for an assignee who never pressed /start', () => {
+    async function remindedBek() {
+      h.linear.setIssue(makeIssue({ id: 'b1', identifier: 'OPS-2', title: 'Print flyers', dueDate: TODAY, assigneeId: LINEAR_IDS.bek }));
+      h.tg.reset();
+      await h.app.reminders.run();
+      return h.tg.latestIn(GROUP.chatId, GROUP.opsTopic);
+    }
+
+    it('Done works when the presser\'s username matches the entry, ignoring case, and links them', async () => {
+      const message = await remindedBek();
+      expect(message.text.split('\n')[1]).toBe('@bekzod_n');
+
+      await press(h, user(TG.bek.id, 'Bek', 'BekZod_N'), message, 'd:b1');
+
+      expect(h.linear.writes).toEqual([
+        { kind: 'state', issueId: 'b1', value: 'In Review' },
+        { kind: 'comment', issueId: 'b1', value: 'Marked done from Telegram by Bekzod Nurov.' },
+      ]);
+      expect(h.tg.message(message.chatId, message.messageId).text).toContain('Moved to In Review');
+      expect(h.tg.message(message.chatId, message.messageId).buttons).toEqual([]);
+      expect((await h.store.findPersonByEmail('bekzod@example.org'))!.telegramId).toBe(TG.bek.id);
+    });
+
+    it('Stop reminding works the same way and links them', async () => {
+      const message = await remindedBek();
+      await press(h, TG.bek, message, 'm:b1');
+      expect(h.tg.message(message.chatId, message.messageId).text).toBe('🔕 Reminders are off for this task.\nOPS-2 Print flyers');
+      const bek = (await h.store.findPersonByEmail('bekzod@example.org'))!;
+      expect(bek.telegramId).toBe(TG.bek.id);
+      expect(await h.store.mutedIssueIds(bek.id)).toEqual(new Set(['b1']));
+    });
+
+    it('recognises them by id afterwards, even under a new username', async () => {
+      const message = await remindedBek();
+      await press(h, TG.bek, message, 'm:b1');
+      h.linear.setIssue(makeIssue({ id: 'b2', identifier: 'OPS-3', dueDate: TODAY, assigneeId: LINEAR_IDS.bek }));
+      await h.app.reminders.run();
+      const second = h.tg.latestIn(GROUP.chatId, GROUP.opsTopic);
+      expect(second.html).toContain(`tg://user?id=${TG.bek.id}`);
+      await press(h, user(TG.bek.id, 'Bek', 'a_new_name'), second, 'd:b2');
+      expect(h.linear.writes.map((w) => w.issueId)).toEqual(['b2', 'b2']);
+    });
+
+    it('refuses a different account that merely uses another member\'s name, and a username that does not match', async () => {
+      const message = await remindedBek();
+      await press(h, TG.stranger, message, 'd:b1');
+      await press(h, user(TG.amina.id, 'Amina', 'aminak'), message, 'd:b1');
+      expect(h.tg.answers.map((a) => a.text)).toEqual(['Only Bekzod can do this.', 'Only Bekzod can do this.']);
+      expect(h.linear.writes).toEqual([]);
+      expect((await h.store.findPersonByEmail('bekzod@example.org'))!.telegramId).toBeNull();
+    });
+
+    it('refuses an account that is already linked to someone else, even with the right username', async () => {
+      const message = await remindedBek();
+      await link(h, TG.amina); // Amina's account is linked to Amina
+      h.tg.reset();
+      // The same Telegram account (Amina's id) now claims Bek's username.
+      await press(h, user(TG.amina.id, 'Amina', 'bekzod_n'), message, 'd:b1');
+      expect(h.tg.answers.map((a) => a.text)).toEqual(['Only Bekzod can do this.']);
+      expect(h.linear.writes).toEqual([]);
+      expect((await h.store.findPersonByEmail('bekzod@example.org'))!.telegramId).toBeNull();
+    });
   });
 
   it('changes nothing when the team has no state with the done name', async () => {
@@ -260,7 +350,7 @@ describe('Done', () => {
     expect(h.linear.issues.get('i1')!.state.name).toBe('In Progress');
     expect(h.tg.answers).toEqual([{ text: 'The team Design has no state named In Review. Nothing was changed.', alert: true }]);
     expect(h.tg.callsOf('editMessageText')).toEqual([]);
-    expect(h.tg.message(TG.amina.id, message.messageId).buttons).toHaveLength(3);
+    expect(h.tg.message(message.chatId, message.messageId).buttons).toHaveLength(3);
     const person = (await h.store.findPersonByTelegramId(TG.amina.id))!;
     expect(await h.store.mutedIssueIds(person.id)).toEqual(new Set());
   });
@@ -281,7 +371,7 @@ describe('Done', () => {
     h.linear.failNext('addComment');
     await press(h, TG.amina, message, 'd:i1');
     expect(h.linear.writes).toEqual([{ kind: 'state', issueId: 'i1', value: 'In Review' }]);
-    expect(h.tg.message(TG.amina.id, message.messageId).text).toContain('Moved to In Review');
+    expect(h.tg.message(message.chatId, message.messageId).text).toContain('Moved to In Review');
     expect(h.logs.join('')).toContain('done_comment_failed');
   });
 
@@ -306,34 +396,37 @@ describe('Done', () => {
     assign({ id: 'i1', identifier: 'OPS-1', dueDate: TODAY, state: STATES.done });
     await press(h, TG.amina, message, 'd:i1');
     expect(h.linear.writes).toEqual([]);
-    expect(h.tg.message(TG.amina.id, message.messageId).text).toContain('Moved to Done in Linear');
+    expect(h.tg.message(message.chatId, message.messageId).text).toContain('Moved to Done in Linear');
     expect(h.tg.answers[0]!.text).toBe('This task is already done in Linear.');
   });
 });
 
 describe('reassignment', () => {
+  const ops = () => h.tg.textsIn(GROUP.chatId, GROUP.opsTopic);
+  const mentioning = (name: string) => ops().filter((t) => t.split('\n')[1] === name);
+
   it('reminds the new assignee on the same due date, and sends the old assignee nothing new', async () => {
     await link(h, TG.amina);
     await link(h, TG.bek);
     assign({ id: 'i1', identifier: 'OPS-1', title: 'Pay the invoice', dueDate: TODAY });
     h.tg.reset();
     await h.app.reminders.run();
-    expect(h.tg.textsTo(TG.amina.id)).toHaveLength(1);
-    expect(h.tg.textsTo(TG.bek.id)).toEqual([]);
+    expect(mentioning('Amina Karimova')).toHaveLength(1);
+    expect(mentioning('Bekzod Nurov')).toEqual([]);
 
     // The same day the task is reassigned to Bek, who is linked.
     assign({ id: 'i1', identifier: 'OPS-1', title: 'Pay the invoice', dueDate: TODAY }, LINEAR_IDS.bek);
     await h.app.reminders.run();
 
-    expect(h.tg.textsTo(TG.bek.id)).toHaveLength(1);
-    expect(h.tg.textsTo(TG.bek.id)[0]).toContain('Due today');
-    expect(h.tg.textsTo(TG.bek.id)[0]).toContain('OPS-1 Pay the invoice');
-    expect(h.tg.textsTo(TG.amina.id)).toHaveLength(1);
+    expect(mentioning('Bekzod Nurov')).toHaveLength(1);
+    expect(mentioning('Bekzod Nurov')[0]).toContain('HONK. Due today');
+    expect(mentioning('Bekzod Nurov')[0]).toContain('OPS-1 Pay the invoice');
+    expect(mentioning('Amina Karimova')).toHaveLength(1);
 
     // Nothing repeats for either of them.
     await h.app.reminders.run();
-    expect(h.tg.textsTo(TG.bek.id)).toHaveLength(1);
-    expect(h.tg.textsTo(TG.amina.id)).toHaveLength(1);
+    expect(mentioning('Bekzod Nurov')).toHaveLength(1);
+    expect(mentioning('Amina Karimova')).toHaveLength(1);
   });
 });
 
@@ -343,7 +436,7 @@ describe('Stop reminding', () => {
 
     await press(h, TG.amina, message, 'm:i1');
 
-    const shown = h.tg.message(TG.amina.id, message.messageId);
+    const shown = h.tg.message(message.chatId, message.messageId);
     expect(shown.text).toBe('🔕 Reminders are off for this task.\nOPS-1 Pay the invoice');
     expect(shown.buttons).toEqual([{ text: 'Open in Linear', url: 'https://linear.app/example/issue/OPS-1' }]);
     expect(h.tg.answers).toEqual([{ text: 'Reminders are off for this task.', alert: false }]);
@@ -363,7 +456,7 @@ describe('Stop reminding', () => {
     h.now.value = new Date('2026-10-31T08:00:00Z'); // the due day
     await h.app.reminders.run();
 
-    const sent = h.tg.textsTo(TG.amina.id);
+    const sent = h.tg.textsIn(GROUP.chatId, GROUP.opsTopic);
     expect(sent).toHaveLength(1);
     expect(sent[0]).toContain('OPS-2');
     expect(sent[0]).toContain('Due today');
@@ -377,12 +470,57 @@ describe('Stop reminding', () => {
     expect(await h.store.mutedIssueIds(bek.id)).toEqual(new Set());
   });
 
-  it('refuses a stranger', async () => {
+  it('refuses another member and a stranger with a short toast, and changes nothing', async () => {
+    const message = await remindedAmina();
+    await link(h, TG.bek);
+    h.tg.reset();
+    await press(h, TG.bek, message, 'm:i1');
+    await press(h, TG.stranger, message, 'm:i1');
+    await press(h, TG.dilnoza, message, 'm:i1'); // in people.json, never pressed /start
+    expect(h.tg.answers).toEqual(Array(3).fill({ text: 'Only Amina can do this.', alert: false }));
+    expect(h.tg.callsOf('editMessageText')).toEqual([]);
+    const amina = (await h.store.findPersonByTelegramId(TG.amina.id))!;
+    expect(await h.store.mutedIssueIds(amina.id)).toEqual(new Set());
+    const bek = (await h.store.findPersonByTelegramId(TG.bek.id))!;
+    expect(await h.store.mutedIssueIds(bek.id)).toEqual(new Set());
+    expect(h.tg.message(message.chatId, message.messageId).buttons).toHaveLength(3);
+  });
+
+  it('says the button is out of date when the bot has no record of the message', async () => {
+    const message = await remindedAmina();
+    await press(h, TG.amina, { ...message, messageId: 999_999 }, 'm:i1');
+    expect(h.tg.answers.at(-1)).toEqual({ text: 'This button is out of date.', alert: false });
+  });
+});
+
+describe('buttons on other messages', () => {
+  it('in a group other than the department group: the bot leaves and changes nothing', async () => {
     const message = await remindedAmina();
     h.tg.reset();
-    await press(h, TG.stranger, message, 'm:i1');
-    expect(h.tg.answers).toEqual([{ text: 'This bot is for UzSU Germany executives only.', alert: true }]);
-    expect(h.tg.callsOf('editMessageText')).toEqual([]);
+    await press(h, TG.amina, { ...message, chatId: -1001000000099 }, 'd:i1');
+    expect(h.tg.callsOf('leaveChat').map((c) => c.payload.chat_id)).toEqual([-1001000000099]);
+    expect(h.linear.writes).toEqual([]);
+  });
+
+  it('on a private reminder sent before reminders moved to the group still work for its owner', async () => {
+    await remindedAmina();
+    h.tg.reset();
+    await h.send(privateCallback(TG.amina, 'm:i1', 4242));
+    expect(h.tg.message(TG.amina.id, 4242).text).toBe('🔕 Reminders are off for this task.\nOPS-1 Pay the invoice');
+    const amina = (await h.store.findPersonByTelegramId(TG.amina.id))!;
+    expect(await h.store.mutedIssueIds(amina.id)).toEqual(new Set(['i1']));
+
+    await h.send(privateCallback(TG.amina, 'd:i1', 4243));
+    expect(h.linear.writes[0]).toEqual({ kind: 'state', issueId: 'i1', value: 'In Review' });
+  });
+
+  it('on a private message, refuse a stranger', async () => {
+    await remindedAmina();
+    h.tg.reset();
+    await h.send(privateCallback(TG.stranger, 'm:i1', 4242));
+    await h.send(privateCallback(TG.stranger, 'd:i1', 4243));
+    expect(h.tg.answers.map((a) => a.text)).toEqual(['This button is out of date.', 'Only Amina can do this.']);
+    expect(h.linear.writes).toEqual([]);
   });
 });
 

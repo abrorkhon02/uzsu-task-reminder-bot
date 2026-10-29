@@ -112,6 +112,12 @@ export const departmentsSchema = z
 export type DepartmentEntry = z.infer<typeof departmentSchema>;
 export type DepartmentsConfig = z.infer<typeof departmentsSchema>;
 
+/** The department whose members include a Linear email, ignoring case. */
+export function departmentOf(config: DepartmentsConfig, email: string): DepartmentEntry | undefined {
+  const lower = email.toLowerCase();
+  return config.departments.find((department) => department.members.some((member) => member.toLowerCase() === lower));
+}
+
 export class ConfigError extends Error {
   override readonly name = 'ConfigError';
 }

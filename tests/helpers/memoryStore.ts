@@ -18,6 +18,8 @@ export class MemoryStore implements Store {
   /** Seen issues by person id, then issue id; a null snapshot means recorded silently. */
   readonly seen = new Map<string, Map<string, IssueSnapshot | null>>();
   readonly boards = new Map<string, BoardRecord>();
+  /** Person id of each announcement, by "chat:message". */
+  readonly announced = new Map<string, string>();
 
   findPersonByTelegramId(telegramId: number): Promise<PersonRecord | null> {
     return Promise.resolve(this.people.find((p) => p.telegramId === telegramId) ?? null);
@@ -31,21 +33,43 @@ export class MemoryStore implements Store {
     return Promise.resolve([...this.people]);
   }
 
-  linkPerson(data: NewPerson): Promise<PersonRecord> {
+  findPersonByLinearUserId(linearUserId: string): Promise<PersonRecord | null> {
+    return Promise.resolve(this.people.find((p) => p.linearUserId === linearUserId) ?? null);
+  }
+
+  ensurePerson(data: NewPerson): Promise<PersonRecord> {
     const email = data.email.toLowerCase();
-    if (this.people.some((p) => p.email === email || p.telegramId === data.telegramId)) {
-      return Promise.reject(new PersonConflictError('already linked'));
-    }
+    const existing = this.people.find((p) => p.email === email);
+    if (existing) return Promise.resolve(existing);
     const record: PersonRecord = {
       id: data.id,
       email,
-      telegramId: data.telegramId,
+      telegramId: null,
       linearUserId: data.linearUserId,
       linkedAt: new Date(),
       seededAt: null,
     };
     this.people.push(record);
     return Promise.resolve(record);
+  }
+
+  linkTelegram(personId: string, telegramId: number): Promise<PersonRecord> {
+    const person = this.people.find((p) => p.id === personId);
+    if (!person) return Promise.reject(new Error('unknown person'));
+    if (person.telegramId !== null && person.telegramId !== telegramId) {
+      return Promise.reject(new PersonConflictError('person has another account'));
+    }
+    if (this.people.some((p) => p.id !== personId && p.telegramId === telegramId)) {
+      return Promise.reject(new PersonConflictError('account belongs to another person'));
+    }
+    person.telegramId = telegramId;
+    return Promise.resolve(person);
+  }
+
+  findMessageOwner(chatId: number, messageId: number): Promise<PersonRecord | null> {
+    const reminder = this.reminders.find((r) => r.chatId === chatId && r.messageId === messageId);
+    const personId = reminder?.personId ?? this.announced.get(`${chatId}:${messageId}`);
+    return Promise.resolve(this.people.find((p) => p.id === personId) ?? null);
   }
 
   claimReminder(data: NewReminder): Promise<ReminderRecord | null> {
@@ -122,6 +146,11 @@ export class MemoryStore implements Store {
 
   seenIssueIds(personId: string): Promise<Set<string>> {
     return Promise.resolve(new Set(this.seenOf(personId).keys()));
+  }
+
+  recordAnnouncement(personId: string, issueId: string, chatId: number, messageId: number): Promise<void> {
+    if (this.seen.get(personId)?.has(issueId)) this.announced.set(`${chatId}:${messageId}`, personId);
+    return Promise.resolve();
   }
 
   markSeen(personId: string, issueId: string): Promise<void> {

@@ -121,7 +121,7 @@ export function createApp(options: AppOptions): App {
       }),
     );
   }
-  bot.use(actionsComposer(shared));
+  bot.use(actionsComposer({ ...shared, departments: options.departments ?? null }));
   bot.use(privateComposer({ ...shared, clock, reminderHour: options.reminderHour }));
   // Any other button press, for example one on a very old message.
   bot.on('callback_query', async (ctx) => {
@@ -133,8 +133,9 @@ export function createApp(options: AppOptions): App {
     api: bot.api,
     clock,
     reminderHour: options.reminderHour,
+    departments: options.departments ?? null,
   });
-  const newTasks = new NewTaskService({ ...shared, api: bot.api, clock });
+  const newTasks = new NewTaskService({ ...shared, api: bot.api, clock, departments: options.departments ?? null });
 
   let polling: Promise<unknown> = Promise.resolve();
   const poll = (): Promise<void> => {

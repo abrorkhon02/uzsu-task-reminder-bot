@@ -1,8 +1,11 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { RETRY_DELAY_MS } from '../../src/services/reminders';
 import { LAST_RUN_KEY } from '../../src/store/types';
+import { privateText, user } from '../helpers/telegram';
 import {
   createHarness,
+  DEPARTMENTS_CONFIG,
+  GROUP,
   LINEAR_IDS,
   link,
   makeIssue,
@@ -34,8 +37,14 @@ function assign(spec: Parameters<typeof makeIssue>[0]): void {
   h.linear.setIssue(makeIssue({ assigneeId: LINEAR_IDS.amina, ...spec }));
 }
 
+/** What was posted in the Operations topic, where Amina and Bek work. */
 function texts(): string[] {
-  return h.tg.textsTo(TG.amina.id);
+  return h.tg.textsIn(GROUP.chatId, GROUP.opsTopic);
+}
+
+/** The posts that mention one person (by name, once linked). */
+function textsFor(name: string): string[] {
+  return texts().filter((t) => t.split('\n')[1] === name);
 }
 
 function advanceDays(days: number): void {
@@ -50,11 +59,11 @@ describe('which day sends which reminder', () => {
 
     const summary = await h.app.reminders.run();
 
-    expect(summary).toMatchObject({ date: '2026-10-28', people: 1, sent: 3, duplicates: 0, failures: 0 });
+    expect(summary).toMatchObject({ date: '2026-10-28', people: 3, sent: 3, duplicates: 0, failures: 0 });
     const byId = (id: string) => texts().find((t) => t.includes(id))!;
-    expect(byId('OPS-1')).toBe('🪿 Honk. Due in 3 days\nOPS-1 Book the hall\nTeam: Operations\nDue: Sat 31 Oct');
-    expect(byId('OPS-2')).toBe('🪿 HONK. Due today\nOPS-2 Pay the invoice\nTeam: Operations\nDue: Wed 28 Oct');
-    expect(byId('OPS-3')).toBe('🪿 HONK HONK. Overdue since yesterday\nOPS-3 Send the report\nTeam: Operations\nDue: Tue 27 Oct');
+    expect(byId('OPS-1')).toBe('🪿 Honk. Due in 3 days\nAmina Karimova\nOPS-1 Book the hall\nTeam: Operations\nDue: Sat 31 Oct');
+    expect(byId('OPS-2')).toBe('🪿 HONK. Due today\nAmina Karimova\nOPS-2 Pay the invoice\nTeam: Operations\nDue: Wed 28 Oct');
+    expect(byId('OPS-3')).toBe('🪿 HONK HONK. Overdue since yesterday\nAmina Karimova\nOPS-3 Send the report\nTeam: Operations\nDue: Tue 27 Oct');
   });
 
   it.each([
@@ -102,8 +111,12 @@ describe('which tasks are reminded', () => {
 
     await h.app.reminders.run();
 
-    expect(texts()).toHaveLength(1);
-    expect(texts()[0]).toContain('OPS-1');
+    // Amina is reminded of her one eligible task; Bek, who is also in people.json, of his own.
+    expect(textsFor('Amina Karimova')).toHaveLength(1);
+    expect(textsFor('Amina Karimova')[0]).toContain('OPS-1');
+    expect(textsFor('@bekzod_n')).toHaveLength(1);
+    expect(textsFor('@bekzod_n')[0]).toContain('OPS-6');
+    expect(texts()).toHaveLength(2);
   });
 
   it('matches the done state by name ignoring case, and uses the configured name', async () => {
@@ -117,7 +130,7 @@ describe('which tasks are reminded', () => {
     await custom.app.reminders.run();
 
     // With "ready for qa" configured, In Review is an ordinary open state.
-    expect(custom.tg.textsTo(TG.amina.id).map((t) => t.match(/OPS-\d/)![0])).toEqual(['OPS-2']);
+    expect(custom.tg.textsIn(GROUP.chatId, GROUP.opsTopic).map((t) => t.match(/OPS-\d/)![0])).toEqual(['OPS-2']);
   });
 
   it('skips a task whose reminders were switched off for that person', async () => {
@@ -132,21 +145,122 @@ describe('which tasks are reminded', () => {
     expect(texts()[0]).toContain('OPS-2');
   });
 
-  it('reminds only people who have pressed /start and are still listed in the config', async () => {
+  it('reminds people who never pressed /start too, mentioning them by username', async () => {
     h.linear.setIssue(makeIssue({ id: 'b1', identifier: 'OPS-9', dueDate: DUE_TODAY, assigneeId: LINEAR_IDS.bek }));
     await h.app.reminders.run();
-    // Bek is in the config but never pressed /start: no Linear call for him, no message.
-    expect(h.linear.callsOf('listAssignedOpenIssues')).toEqual([[LINEAR_IDS.amina]]);
-    expect(h.tg.textsTo(TG.bek.id)).toEqual([]);
+    expect(texts()).toEqual(['🪿 HONK. Due today\n@bekzod_n\nOPS-9 Task b1\nTeam: Operations\nDue: Wed 28 Oct']);
+    // The Linear user of each entry was looked up once and is kept without a Telegram id.
+    const bek = (await h.store.findPersonByEmail('bekzod@example.org'))!;
+    expect(bek).toMatchObject({ linearUserId: LINEAR_IDS.bek, telegramId: null });
+  });
 
-    // Amina's entry is removed from the config at the next start: she is skipped.
+  it('looks up a person\'s Linear user by email only the first time', async () => {
+    await h.app.reminders.run();
+    await h.app.reminders.run();
+    // Amina's was looked up when she pressed /start in beforeEach.
+    expect(h.linear.callsOf('findUserByEmail').map(([email]) => email)).toEqual([
+      'Amina.Karimova@example.org',
+      'bekzod@example.org',
+      'dilnoza@example.org',
+    ]);
+  });
+
+  it('skips a person whose email Linear does not know, without failing the run', async () => {
+    h.linear.users.splice(h.linear.users.findIndex((u) => u.id === LINEAR_IDS.dilnoza), 1);
+    expect(await h.app.reminders.run()).toMatchObject({ unresolved: 1, failures: 0 });
+  });
+
+  it('stops reminding someone whose entry is removed from people.json', async () => {
     const removed = await createHarness({
       store: h.store,
       linear: h.linear,
       people: [{ name: 'Bekzod Nurov', telegramUsername: 'bekzod_n', linearEmail: 'bekzod@example.org' }],
     });
     assign({ id: 'a1', identifier: 'OPS-1', dueDate: DUE_TODAY });
-    expect(await removed.app.reminders.run()).toMatchObject({ people: 0, sent: 0 });
+    expect(await removed.app.reminders.run()).toMatchObject({ people: 1, sent: 0 });
+    expect(removed.linear.callsOf('listAssignedOpenIssues')).toEqual([[LINEAR_IDS.bek]]);
+  });
+});
+
+describe('where reminders are posted', () => {
+  it('puts a reminder in the topic of the assignee\'s department, with the mention, three buttons and notifications on', async () => {
+    assign({ id: 'i1', identifier: 'OPS-1', title: 'Book the hall', dueDate: DUE_TODAY, url: 'https://linear.app/example/issue/OPS-1' });
+    h.linear.setIssue(makeIssue({ id: 'f1', identifier: 'FIN-1', title: 'Close the books', dueDate: DUE_TODAY, assigneeId: LINEAR_IDS.dilnoza }));
+
+    await h.app.reminders.run();
+
+    const ops = h.tg.messagesIn(GROUP.chatId, GROUP.opsTopic);
+    const finance = h.tg.messagesIn(GROUP.chatId, GROUP.financeTopic);
+    expect(ops).toHaveLength(1);
+    expect(finance).toHaveLength(1);
+    expect(String(finance[0]!.payload.text)).toContain('FIN-1 Close the books');
+    // Notifications are on: a reminder is meant to ping.
+    expect(ops[0]!.payload.disable_notification).toBeUndefined();
+    const shown = h.tg.message(GROUP.chatId, ops[0]!.messageId!);
+    expect(shown.buttons).toEqual([
+      { text: '✅ Done', data: 'd:i1' },
+      { text: '🔕 Stop reminding', data: 'm:i1' },
+      { text: 'Open in Linear', url: 'https://linear.app/example/issue/OPS-1' },
+    ]);
+  });
+
+  it('mentions a linked person by Telegram id and an unlinked one by username, on a line of their own', async () => {
+    assign({ id: 'i1', identifier: 'OPS-1', dueDate: DUE_TODAY });
+    h.linear.setIssue(makeIssue({ id: 'b1', identifier: 'OPS-2', dueDate: DUE_TODAY, assigneeId: LINEAR_IDS.bek }));
+    await h.app.reminders.run();
+    const [first, second] = h.tg.messagesIn(GROUP.chatId, GROUP.opsTopic).map((c) => h.tg.message(GROUP.chatId, c.messageId!).html);
+    expect(first!.split('\n')[1]).toBe(`<a href="tg://user?id=${TG.amina.id}">Amina Karimova</a>`);
+    expect(second!.split('\n')[1]).toBe('@bekzod_n');
+  });
+
+  it('keeps mentioning a linked person by id after their username changed', async () => {
+    assign({ id: 'i1', dueDate: DUE_TODAY });
+    await h.send(privateText(user(TG.amina.id, 'Amina', 'brand_new_name'), '/start'));
+    await h.app.reminders.run();
+    const html = h.tg.message(GROUP.chatId, h.tg.messagesIn(GROUP.chatId, GROUP.opsTopic)[0]!.messageId!).html;
+    expect(html).toContain(`tg://user?id=${TG.amina.id}`);
+    expect(html).not.toContain('brand_new_name');
+  });
+
+  it('sends nothing, and says how many people were left out, for a person whose department is not configured', async () => {
+    const partial = await createHarness({
+      departments: { ...DEPARTMENTS_CONFIG, departments: DEPARTMENTS_CONFIG.departments.filter((d) => d.key === 'finance') },
+    });
+    partial.linear.setIssue(makeIssue({ id: 'a1', identifier: 'OPS-1', dueDate: DUE_TODAY, assigneeId: LINEAR_IDS.amina }));
+    partial.linear.setIssue(makeIssue({ id: 'f1', identifier: 'FIN-1', dueDate: DUE_TODAY, assigneeId: LINEAR_IDS.dilnoza }));
+
+    const summary = await partial.app.reminders.run();
+
+    expect(summary).toMatchObject({ people: 1, noDepartment: 2, sent: 1 });
+    expect(partial.tg.callsOf('sendMessage').map((c) => c.payload.message_thread_id)).toEqual([GROUP.financeTopic]);
+    // Only counts are logged, never who.
+    const line = JSON.parse(partial.logs.find((l) => l.includes('reminder_run'))!) as Record<string, unknown>;
+    expect(line.noDepartment).toBe(2);
+    expect(partial.logs.join('')).not.toContain('amina');
+  });
+
+  it('sends nothing for a person who is not in people.json', async () => {
+    h.linear.setIssue(makeIssue({ id: 'o1', identifier: 'OPS-5', dueDate: DUE_TODAY, assigneeId: 'lu-outsider' }));
+    await h.app.reminders.run();
+    expect(texts()).toEqual([]);
+    expect(h.linear.callsOf('listAssignedOpenIssues').map(([id]) => id)).not.toContain('lu-outsider');
+  });
+
+  it('posts nowhere when no departments are configured', async () => {
+    const none = await createHarness({ departments: null });
+    none.linear.setIssue(makeIssue({ id: 'a1', identifier: 'OPS-1', dueDate: DUE_TODAY, assigneeId: LINEAR_IDS.amina }));
+    expect(await none.app.reminders.run()).toMatchObject({ sent: 0, noDepartment: 3 });
+    expect(none.tg.callsOf('sendMessage')).toEqual([]);
+  });
+
+  it('never sends a private message: not the daily run, not to a linked person', async () => {
+    assign({ id: 'i1', dueDate: DUE_TODAY });
+    assign({ id: 'i2', dueDate: DUE_IN_3 });
+    await h.app.reminders.run();
+    await h.app.reminders.runIfDue();
+    const sends = h.tg.calls.filter((c) => c.method === 'sendMessage');
+    expect(sends.length).toBeGreaterThan(0);
+    expect(sends.every((c) => (c.payload.chat_id as number) === GROUP.chatId)).toBe(true);
   });
 });
 
@@ -164,7 +278,7 @@ describe('no reminder is sent twice', () => {
 
     const restarted = await createHarness({ store: h.store, linear: h.linear });
     expect(await restarted.app.reminders.run()).toMatchObject({ sent: 0, duplicates: 1 });
-    expect(restarted.tg.textsTo(TG.amina.id)).toEqual([]);
+    expect(restarted.tg.textsIn(GROUP.chatId, GROUP.opsTopic)).toEqual([]);
   });
 
   it('records the delivery with the message id', async () => {
@@ -173,7 +287,8 @@ describe('no reminder is sent twice', () => {
     const person = (await h.store.findPersonByTelegramId(TG.amina.id))!;
     const record = (await h.store.findLatestReminder(person.id, 'i1'))!;
     expect(record).toMatchObject({ kind: 'DUE', dueDate: DUE_TODAY, identifier: 'OPS-1', teamName: 'Operations' });
-    expect(record.messageId).toBe(h.tg.messagesTo(TG.amina.id)[0]!.messageId);
+    expect(record.messageId).toBe(h.tg.messagesIn(GROUP.chatId, GROUP.opsTopic)[0]!.messageId);
+    expect(record.chatId).toBe(GROUP.chatId);
     expect(record.sentAt).not.toBeNull();
   });
 
@@ -267,7 +382,7 @@ describe('delivery failures', () => {
 
     const summary = await h.app.reminders.run();
 
-    expect(summary).toMatchObject({ people: 2, sent: 1, failures: 1 });
+    expect(summary).toMatchObject({ people: 3, sent: 1, failures: 1 });
     expect(h.logs.join('')).toContain('reminder_issue_fetch_failed');
     expect(h.logs.join('')).not.toContain('fake failure');
   });
@@ -307,7 +422,7 @@ describe('the daily run and the catch-up', () => {
     h.now.value = new Date('2026-10-28T15:20:00Z'); // 16:20 in Berlin, the bot was down at 09:00
     const restarted = await createHarness({ store: h.store, linear: h.linear, now: h.now.value });
     expect(await restarted.app.reminders.runIfDue()).toMatchObject({ sent: 1 });
-    expect(restarted.tg.textsTo(TG.amina.id)).toHaveLength(1);
+    expect(restarted.tg.textsIn(GROUP.chatId, GROUP.opsTopic)).toHaveLength(1);
   });
 
   it('does not catch up after a restart when today\'s run completed', async () => {
@@ -315,7 +430,7 @@ describe('the daily run and the catch-up', () => {
     await h.app.reminders.runIfDue();
     const restarted = await createHarness({ store: h.store, linear: h.linear, now: new Date('2026-10-28T15:20:00Z') });
     expect(await restarted.app.reminders.runIfDue()).toBeNull();
-    expect(restarted.tg.textsTo(TG.amina.id)).toEqual([]);
+    expect(restarted.tg.textsIn(GROUP.chatId, GROUP.opsTopic)).toEqual([]);
   });
 
   it('does not back-fill days the bot missed', async () => {
@@ -326,7 +441,7 @@ describe('the daily run and the catch-up', () => {
     h.now.value = new Date('2026-10-30T14:00:00Z');
     const restarted = await createHarness({ store: h.store, linear: h.linear, now: h.now.value });
     expect(await restarted.app.reminders.runIfDue()).toMatchObject({ date: '2026-10-30', sent: 1 });
-    const sent = restarted.tg.textsTo(TG.amina.id);
+    const sent = restarted.tg.textsIn(GROUP.chatId, GROUP.opsTopic);
     expect(sent).toHaveLength(1);
     expect(sent[0]).toContain('OPS-2');
   });
@@ -348,8 +463,9 @@ describe('the daily run and the catch-up', () => {
     h.now.value = new Date(h.now.value.getTime() + 2000);
     expect(await h.app.reminders.runIfDue()).toMatchObject({ sent: 1, duplicates: 1, failures: 0 });
     expect(await lastRun()).toBe('2026-10-28');
-    expect(h.tg.textsTo(TG.bek.id)).toHaveLength(1);
-    expect(texts()).toHaveLength(1);
+    expect(textsFor('Bekzod Nurov')).toHaveLength(1);
+    expect(textsFor('Amina Karimova')).toHaveLength(1);
+    expect(texts()).toHaveLength(2);
   });
 
   it('never runs two at once', async () => {

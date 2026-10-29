@@ -15,8 +15,10 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
+/** A person with a Telegram id (the person of a linked executive). */
 async function person(telegramId = 7001, email = 'amina@example.org'): Promise<PersonRecord> {
-  return store.linkPerson({ id: randomUUID(), email, telegramId, linearUserId: 'lu-1' });
+  const created = await store.ensurePerson({ id: randomUUID(), email, linearUserId: `lu-${email}` });
+  return store.linkTelegram(created.id, telegramId);
 }
 
 function reminder(personId: string, over: Partial<NewReminder> = {}): NewReminder {
@@ -30,6 +32,7 @@ function reminder(personId: string, over: Partial<NewReminder> = {}): NewReminde
     kind: 'DUE',
     dueDate: '2026-10-28',
     personId,
+    chatId: -1001000000300,
     ...over,
   };
 }
@@ -46,11 +49,51 @@ describe('people', () => {
     expect((await store.findPersonByEmail('AMINA.KARIMOVA@example.org'))?.email).toBe('amina.karimova@example.org');
   });
 
-  it('rejects a second link of the same entry or the same Telegram account', async () => {
-    await person();
-    await expect(person(7002, 'AMINA@example.org')).rejects.toBeInstanceOf(PersonConflictError);
-    await expect(person(7001, 'other@example.org')).rejects.toBeInstanceOf(PersonConflictError);
+  it('creates a person without a Telegram id, once per email, and finds them by Linear user', async () => {
+    const first = await store.ensurePerson({ id: randomUUID(), email: 'Amina@Example.org', linearUserId: 'lu-1' });
+    const again = await store.ensurePerson({ id: randomUUID(), email: 'amina@example.org', linearUserId: 'lu-1' });
+    expect(first.telegramId).toBeNull();
+    expect(again.id).toBe(first.id);
     expect(await store.listPeople()).toHaveLength(1);
+    expect((await store.findPersonByLinearUserId('lu-1'))?.id).toBe(first.id);
+    expect(await store.findPersonByLinearUserId('unknown')).toBeNull();
+  });
+
+  it('allows many people without a Telegram id', async () => {
+    await store.ensurePerson({ id: randomUUID(), email: 'a@example.org', linearUserId: 'lu-a' });
+    await store.ensurePerson({ id: randomUUID(), email: 'b@example.org', linearUserId: 'lu-b' });
+    expect(await store.listPeople()).toHaveLength(2);
+  });
+
+  it('links a Telegram account to a person, idempotently, and refuses a second account or a taken one', async () => {
+    const a = await store.ensurePerson({ id: randomUUID(), email: 'a@example.org', linearUserId: 'lu-a' });
+    const b = await store.ensurePerson({ id: randomUUID(), email: 'b@example.org', linearUserId: 'lu-b' });
+    expect((await store.linkTelegram(a.id, 7001)).telegramId).toBe(7001);
+    expect((await store.linkTelegram(a.id, 7001)).telegramId).toBe(7001);
+    await expect(store.linkTelegram(a.id, 7002)).rejects.toBeInstanceOf(PersonConflictError);
+    await expect(store.linkTelegram(b.id, 7001)).rejects.toBeInstanceOf(PersonConflictError);
+    expect((await store.findPersonByEmail('b@example.org'))!.telegramId).toBeNull();
+  });
+});
+
+describe('message owners', () => {
+  it('finds the person of a group reminder and of a group announcement', async () => {
+    const a = await person(7001, 'a@example.org');
+    const b = await person(7002, 'b@example.org');
+    const claim = (await store.claimReminder(reminder(a.id)))!;
+    await store.markReminderSent(claim.id, 501, new Date());
+    await store.claimSeen(b.id, { issueId: 'x', identifier: 'OPS-9', title: 'T', url: 'https://linear.app/x', teamName: 'Ops' });
+    await store.recordAnnouncement(b.id, 'x', -1001000000300, 502);
+    expect((await store.findMessageOwner(-1001000000300, 501))?.id).toBe(a.id);
+    expect((await store.findMessageOwner(-1001000000300, 502))?.id).toBe(b.id);
+    expect(await store.findMessageOwner(-1001000000300, 503)).toBeNull();
+    expect(await store.findMessageOwner(-1001, 501)).toBeNull();
+  });
+
+  it('keeps the chat of a reminder', async () => {
+    const a = await person();
+    const claim = (await store.claimReminder(reminder(a.id)))!;
+    expect(claim.chatId).toBe(-1001000000300);
   });
 });
 

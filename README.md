@@ -1,11 +1,13 @@
 # UzSU Task Reminder Bot
 
-Telegram bot that reminds UzSU Germany executives about their Linear task deadlines. It runs as a private-chat bot: each executive connects once with `/start`, then receives a message for every Linear task that is about to be due.
+Telegram bot that reminds UzSU Germany executives about their Linear task deadlines. It posts in the department topics of one Telegram group: each Linear task that is about to be due, and each newly assigned task, appears in the topic of the assignee's department with a mention of the assignee. Nobody needs to press `/start`.
 
 ## What it does
 
-- **Who.** Only the executives listed in `config/people.json`. On `/start`, a Telegram user whose username matches an entry (ignoring case) is linked to that entry, and the bot looks up their Linear user by email. From then on the person is recognised by Telegram id, so a changed username keeps working. Anyone else gets one line: "This bot is for UzSU Germany executives only." The bot leaves any group or channel it is added to, except the one department group named in `config/departments.json`.
-- **Daily run.** Every day at 09:00 Europe/Berlin (daylight saving included; the hour is `REMINDER_HOUR`), the bot reads each linked person's open Linear tasks and sends one private message per task when today (Berlin date) is:
+- **Who.** Only the executives listed in `config/people.json`. The bot resolves each entry's Linear user by email and keeps a row per person (created on first use, without a Telegram id). A person is identified in the group by Telegram id once linked, and until then by the entry's Telegram username (ignoring case); the first button press that matches by username stores the Telegram id, so a later username change keeps working. `/start` in a private chat links the account too, but is optional. The bot leaves any group or channel it is added to, except the one department group named in `config/departments.json`.
+- **Where.** Reminders and new-task messages go to the topic of the department whose `members` include the assignee's Linear email (`config/departments.json`), never to a private chat. An assignee who is not in `config/people.json`, or whose email is in no department, gets nothing (only a count is logged).
+- **Mention.** Each message has the assignee on a line of its own: a `tg://user?id=` text mention with the person's name once their Telegram id is known (it keeps notifying after a username change), otherwise `@username` from `config/people.json`. Messages are sent with notifications on.
+- **Daily run.** Every day at 09:00 Europe/Berlin (daylight saving included; the hour is `REMINDER_HOUR`), the bot reads each person's open Linear tasks and posts one message per task when today (Berlin date) is:
   - 3 days before the due date: "Due in 3 days",
   - the due date: "Due today",
   - 1 day after the due date: "Overdue since yesterday".
@@ -13,24 +15,26 @@ Telegram bot that reminds UzSU Germany executives about their Linear task deadli
 - **No repeats.** A reminder is identified by (person, Linear issue, kind, due date) and recorded before it is sent. Restarts, repeated runs and retries cannot send it twice. When a due date changes, the new date produces its own reminders.
 - **Catch-up.** At startup, if the reminder hour of today has passed and today's run has not completed, the run starts at once. Days missed while the bot was down are not made up. A run with failures (Linear unreachable, Telegram errors) is repeated no sooner than every 10 minutes; reminders already sent are skipped.
 
-- **New tasks.** Every 5 minutes the bot checks each linked person's Linear tasks. A task newly assigned to them gets one private message with the same three buttons as a reminder (see below). Nothing is sent between 22:00 and 08:00 Berlin time; such tasks wait for the first poll after 08:00.
+- **New tasks.** Every 5 minutes the bot checks every person's Linear tasks. A task newly assigned to a person is posted in their department topic with the mention and the same three buttons as a reminder (see below). Nothing is sent between 22:00 and 08:00 Berlin time; such tasks wait for the first poll after 08:00.
 - **Department boards.** When `config/departments.json` exists, the bot keeps one pinned board per department in that department's topic of a Telegram group (see below).
 
 ## Buttons under each reminder
 
+The group is shared, so Done and Stop reminding work for the assignee only. The bot identifies the person who pressed by stored Telegram id or, while none is stored, by matching their Telegram username (ignoring case) to the assignee's entry in `config/people.json`; that first match stores the id. Anyone else gets the short notice "Only <first name> can do this." and nothing changes, in Telegram or in Linear.
+
 | Button | Effect |
 |---|---|
-| `Done` | Re-reads the task from Linear. Refused unless the person who pressed it is the linked person whose Linear user is still the assignee. Moves the task to the state named `DONE_STATE_NAME` in the task's own team (if the team has no such state, nothing is changed and an error is shown), adds the Linear comment "Marked done from Telegram by <name>.", shows the message as done without buttons, and stops reminders for the task. |
-| `Stop reminding` | Stops reminders for that task for that person. Nothing changes in Linear. The message says reminders are off and keeps an `Open in Linear` button. |
+| `Done` | Re-reads the task from Linear. Refused unless the person who pressed it is the person whose Linear user is still the assignee. Moves the task to the state named `DONE_STATE_NAME` in the task's own team (if the team has no such state, nothing is changed and an error is shown), adds the Linear comment "Marked done from Telegram by <name>.", shows the message as done without buttons, and stops reminders for the task. |
+| `Stop reminding` | Stops reminders for that task for that person (mutes stay per person and task). Nothing changes in Linear. The message in the group says reminders are off and keeps an `Open in Linear` button. |
 | `Open in Linear` | Opens the task. |
 
 ## New-task messages
 
 - A task counts as new for a person when the bot has not seen it assigned to that person before. A reassignment to a person is new for them; a task that leaves a person (reassigned or closed) is forgotten, so it is new again if it returns.
-- The first poll after the feature is deployed, and the first poll after a person links, only records that person's current tasks. Nobody is flooded with their backlog.
+- A person's first poll only records their current tasks, whether that is the first poll after deployment or the first poll after the person was added to `config/people.json`. Nobody is flooded with their backlog.
 - Tasks already in the `DONE_STATE_NAME` state, or completed or canceled, are never announced.
-- Done and Stop reminding on such a message behave exactly as on a reminder.
-- A person who blocked the bot is not asked again for the same task.
+- Done and Stop reminding on such a message behave exactly as on a reminder, including the assignee-only rule.
+- A message the bot may not post (403: removed from the group, or no right to post in the topic) is not retried for the same task.
 
 ## Department boards
 
@@ -56,11 +60,11 @@ Updated 14:05 Berlin time
 
 ## Commands
 
-Private chat only.
+Private chat only. All three are optional: reminders do not depend on them.
 
 | Command | What it does |
 |---|---|
-| `/start` | Connects the Telegram account to the Linear account. |
+| `/start` | Links the Telegram account to the person's entry (also done by the first button press in the group). |
 | `/tasks` | Lists the person's open tasks, soonest deadline first (at most 15, each linking to Linear), then tasks without a deadline. |
 | `/help` | Explains the reminders and buttons. |
 
@@ -85,7 +89,7 @@ Copy `.env.example` to `.env` (server only, mode 600). A variable left empty cou
 
 ### Departments
 
-`config/departments.json` is not in the repository and is optional. Create it from `config/departments.example.json`:
+`config/departments.json` is not in the repository and is required: the bot refuses to start without it, because reminders are posted in the department topics. Create it from `config/departments.example.json`:
 
 ```json
 {
@@ -96,7 +100,7 @@ Copy `.env.example` to `.env` (server only, mode 600). A variable left empty cou
 }
 ```
 
-`chatId` is the one group that holds a topic per department; `topicId` is the topic's id; `members` are Linear emails. A member may be in one department only; keys and topic ids are unique. The file is validated at startup. Without it the boards and `/board` are off and the bot leaves every group it is added to.
+`chatId` is the one group that holds a topic per department; `topicId` is the topic's id; `members` are Linear emails. A member may be in one department only; keys and topic ids are unique. The file is validated at startup. The bot must be a member of that group and an administrator with the rights to post, pin and delete messages.
 
 ### People
 
@@ -108,7 +112,7 @@ Copy `.env.example` to `.env` (server only, mode 600). A variable left empty cou
 ]
 ```
 
-`telegramUsername` is written without the `@`. The file is validated at startup; usernames and emails must be unique. Removing an entry switches that person's reminders and buttons off at the next start. A person is linked to one entry only: when an entry is already linked to another Telegram account, `/start` from a different account with the same username is refused (see `docs/DEPLOY.md` for resetting a link).
+`telegramUsername` is written without the `@`. The file is validated at startup; usernames and emails must be unique. Removing an entry switches that person's reminders and buttons off at the next start. A person is linked to one entry only: when an entry is already linked to another Telegram account, `/start` from a different account with the same username is refused, and so are Done and Stop from it (see `docs/DEPLOY.md` for resetting a link). For the mention to notify a person, the person must be a member of the group.
 
 ## Development
 
@@ -139,7 +143,8 @@ Tests use a fake Linear client and an offline Telegram stub; network access is b
 | `src/main.ts`, `src/app.ts` | Startup and wiring. |
 | `src/copy.ts` | All bot text. |
 | `src/linear/` | The `LinearClient` port and its GraphQL-over-fetch implementation. |
-| `src/services/reminders.ts` | The daily run: selection, claim-then-send, catch-up. |
+| `src/services/roster.ts` | People from `config/people.json` resolved to Linear users and stored rows. |
+| `src/services/reminders.ts` | The daily run: selection, claim-then-send into the department topics, catch-up. |
 | `src/services/boards.ts` | Department boards: grouping, rendering, post, pin, edit. |
 | `src/services/newTasks.ts` | New-task messages: seeding, quiet hours, claim-then-send. |
 | `src/bot/` | Commands, button handlers, group guard. |
@@ -151,7 +156,8 @@ Tests use a fake Linear client and an offline Telegram stub; network access is b
 
 - Reminders are sent at most once per (person, issue, kind, due date). A task reassigned to someone else reminds the new assignee on the same schedule. A crash in the instant between recording a reminder and sending it loses that one reminder instead of risking a duplicate.
 - The Linear API key acts as one workspace user. Done moves tasks and comments as that user, so the key's user needs access to every team whose tasks are reminded.
-- A person who links after the day's run has completed receives their first reminders the next day.
+- A person added to `config/people.json` after the day's run has completed receives their first reminders the next day.
+- The group is public to its members: every member sees every reminder. Only the assignee can press Done or Stop reminding.
 - Boards and new-task messages are polled every 5 minutes, so they trail Linear by up to that long. A board can show a task for a few minutes after it moved on.
 - Pinning a board posts a service message ("pinned a message") in the topic; Telegram offers no way to hide it.
 - There is no in-bot way to resume reminders after `Stop reminding`; an operator removes the mute row (see `docs/DEPLOY.md`).

@@ -2,14 +2,15 @@ import { randomUUID } from 'node:crypto';
 import type { Api } from 'grammy';
 import { GrammyError } from 'grammy';
 import { reminderKeyboard } from '../bot/keyboards';
-import { reminderText } from '../copy';
-import type { PeopleDirectory } from '../config';
+import { mention, reminderText } from '../copy';
+import { departmentOf, type DepartmentEntry, type DepartmentsConfig, type PeopleDirectory } from '../config';
 import { berlinDate, isIsoDate, isRunDue, reminderKindFor, type Clock } from '../domain/dates';
-import type { PersonRecord, ReminderKind } from '../domain/types';
+import type { ReminderKind } from '../domain/types';
 import type { LinearClient, LinearIssue } from '../linear/types';
 import { logError, type Logger } from '../logger';
 import { LAST_RUN_KEY, type Store } from '../store/types';
 import { isOpen, snapshotOf } from './issues';
+import { loadRoster, type RosterMember } from './roster';
 
 /** After a run with failures, the next attempt waits at least this long. */
 export const RETRY_DELAY_MS = 10 * 60 * 1000;
@@ -17,7 +18,12 @@ export const RETRY_DELAY_MS = 10 * 60 * 1000;
 export interface RunSummary {
   /** The Berlin date the run was for. */
   date: string;
+  /** People whose tasks were looked at. */
   people: number;
+  /** People left out because their department is not in config/departments.json. */
+  noDepartment: number;
+  /** People whose email Linear does not know. */
+  unresolved: number;
   sent: number;
   /** Eligible reminders that were already sent or claimed. */
   duplicates: number;
@@ -34,16 +40,20 @@ export interface ReminderServiceOptions {
   clock: Clock;
   doneStateName: string;
   reminderHour: number;
+  /** Where reminders go; without it nothing can be posted and every person is left out. */
+  departments: DepartmentsConfig | null;
 }
 
 /**
  * The daily reminder run. A run looks at the Berlin date of its start and
- * sends, for each linked person, one message per open Linear issue whose due
- * date is three days away, today, or was yesterday. Sending is
- * claim-then-send: the (person, issue, kind, due date) slot is written first, so a
- * restart or a second run can never send the same reminder again, and is
+ * posts, for each person of config/people.json, one message per open Linear
+ * issue whose due date is three days away, today, or was yesterday, in the
+ * topic of the person's department, mentioning them. Sending is
+ * claim-then-send: the (person, issue, kind, due date) slot is written first,
+ * so a restart or a second run can never send the same reminder again, and is
  * released when the message was not delivered. A crash between the claim and
- * the send loses that single reminder rather than sending it twice.
+ * the send loses that single reminder rather than sending it twice. Nothing is
+ * ever sent to a private chat.
  */
 export class ReminderService {
   private chain: Promise<unknown> = Promise.resolve();
@@ -88,26 +98,39 @@ export class ReminderService {
   }
 
   private async execute(now: Date): Promise<RunSummary> {
-    const { store, people } = this.options;
+    const { store, linear, people, logger, departments } = this.options;
     const today = berlinDate(now);
-    const summary: RunSummary = { date: today, people: 0, sent: 0, duplicates: 0, failures: 0 };
-    for (const person of await store.listPeople()) {
-      // Removing someone from config/people.json switches their reminders off.
-      if (!people.findByEmail(person.email)) continue;
+    const summary: RunSummary = { date: today, people: 0, noDepartment: 0, unresolved: 0, sent: 0, duplicates: 0, failures: 0 };
+    const roster = await loadRoster({ store, linear, people, logger });
+    summary.unresolved = roster.unresolved;
+    summary.failures += roster.failures;
+    for (const member of roster.members) {
+      const department = departments ? departmentOf(departments, member.entry.linearEmail) : undefined;
+      if (!department || !departments) {
+        summary.noDepartment += 1;
+        continue;
+      }
       summary.people += 1;
       try {
-        await this.remindPerson(person, today, summary);
+        await this.remindPerson(member, department, departments.chatId, today, summary);
       } catch (error) {
-        logError(this.options.logger, error, 'reminder_person_failed');
+        logError(logger, error, 'reminder_person_failed');
         summary.failures += 1;
       }
     }
-    this.options.logger.info({ event: 'reminder_run', ...summary }, 'reminder run finished');
+    logger.info({ event: 'reminder_run', ...summary }, 'reminder run finished');
     return summary;
   }
 
-  private async remindPerson(person: PersonRecord, today: string, summary: RunSummary): Promise<void> {
+  private async remindPerson(
+    member: RosterMember,
+    department: DepartmentEntry,
+    chatId: number,
+    today: string,
+    summary: RunSummary,
+  ): Promise<void> {
     const { store, linear, logger, doneStateName } = this.options;
+    const { person } = member;
     let issues;
     try {
       issues = await linear.listAssignedOpenIssues(person.linearUserId);
@@ -123,7 +146,7 @@ export class ReminderService {
       const kind = reminderKindFor(today, issue.dueDate);
       if (!kind) continue;
       try {
-        await this.remind(person, issue, kind, issue.dueDate, summary);
+        await this.remind(member, department.topicId, chatId, issue, kind, issue.dueDate, summary);
       } catch (error) {
         // One task that cannot be recorded must not stop the person's other reminders.
         logError(logger, error, 'reminder_failed');
@@ -133,13 +156,16 @@ export class ReminderService {
   }
 
   private async remind(
-    person: PersonRecord,
+    member: RosterMember,
+    topicId: number,
+    chatId: number,
     issue: LinearIssue,
     kind: ReminderKind,
     dueDate: string,
     summary: RunSummary,
   ): Promise<void> {
     const { store, api, logger } = this.options;
+    const { person, entry } = member;
     const snapshot = snapshotOf(issue);
     const claim = await store.claimReminder({
       id: randomUUID(),
@@ -147,6 +173,7 @@ export class ReminderService {
       kind,
       dueDate,
       personId: person.id,
+      chatId,
     });
     if (!claim) {
       summary.duplicates += 1;
@@ -154,14 +181,17 @@ export class ReminderService {
     }
     let messageId: number;
     try {
-      const sent = await api.sendMessage(person.telegramId, reminderText(kind, snapshot, dueDate), {
+      const text = reminderText(kind, snapshot, dueDate, mention(entry.name, entry.telegramUsername, person.telegramId));
+      // Notifications stay on: a reminder is meant to ping.
+      const sent = await api.sendMessage(chatId, text, {
+        message_thread_id: topicId,
         reply_markup: reminderKeyboard(issue.id, issue.url),
       });
       messageId = sent.message_id;
     } catch (error) {
       await store.releaseReminder(claim.id);
       logError(logger, error, 'reminder_send_failed');
-      // A person who blocked the bot cannot be reached by trying again within the day.
+      // A bot that was removed from the group (403) cannot be helped by trying again within the day.
       if (!(error instanceof GrammyError && error.error_code === 403)) summary.failures += 1;
       return;
     }

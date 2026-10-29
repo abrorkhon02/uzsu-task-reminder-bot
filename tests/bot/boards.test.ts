@@ -38,9 +38,11 @@ function advance(ms: number): void {
   h.now.value = new Date(h.now.value.getTime() + ms);
 }
 
-/** Messages the bot posted in the group, with the topic they went to. */
+/** Boards the bot posted in the group (new-task notices, which also go to the topics, are left out). */
 function posts() {
-  return h.tg.callsOf('sendMessage').filter((c) => c.payload.chat_id === GROUP.chatId);
+  return h.tg
+    .callsOf('sendMessage')
+    .filter((c) => c.payload.chat_id === GROUP.chatId && String(c.payload.text).startsWith('<b>📋'));
 }
 
 function edits() {
@@ -337,7 +339,7 @@ describe('the department group', () => {
   });
 
   it('leaves a group when no departments are configured', async () => {
-    const plain = await createHarness();
+    const plain = await createHarness({ departments: null });
     await plain.send(botMembership({ id: GROUP.chatId, type: 'supergroup' }, 'member', TG.amina));
     expect(plain.tg.callsOf('leaveChat')).toHaveLength(1);
     await plain.app.poll();

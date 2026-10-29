@@ -1,12 +1,13 @@
 import { Composer } from 'grammy';
-import type { PeopleDirectory } from '../config';
+import type { DepartmentsConfig, PeopleDirectory, PersonEntry } from '../config';
 import * as copy from '../copy';
+import type { PersonRecord } from '../domain/types';
 import { KeyedLock } from '../keyedLock';
 import type { LinearClient, LinearIssue } from '../linear/types';
 import { logError, type Logger } from '../logger';
 import { isOpen, snapshotOf } from '../services/issues';
-import type { Store } from '../store/types';
-import { identify, type BotContext, type Member } from './context';
+import { PersonConflictError, type Store } from '../store/types';
+import type { BotContext } from './context';
 import { DONE_PREFIX, openKeyboard, STOP_PREFIX } from './keyboards';
 
 export interface ActionOptions {
@@ -15,57 +16,90 @@ export interface ActionOptions {
   people: PeopleDirectory;
   logger: Logger;
   doneStateName: string;
+  /** The department group, where reminders are posted. */
+  departments: DepartmentsConfig | null;
 }
 
-/** The buttons under a reminder: Done and Stop reminding. */
+interface Target {
+  chatId: number;
+  messageId: number;
+  isPrivate: boolean;
+}
+
+/** The first name of a full name, or "the assignee" when there is none. */
+function firstName(name: string | null | undefined): string {
+  return name?.trim().split(/\s+/)[0] || 'the assignee';
+}
+
+/**
+ * The buttons under a reminder or a new-task message: Done and Stop
+ * reminding. They sit in the department group (and still work on the
+ * private reminders sent before reminders moved there). Only the person the
+ * task is assigned to may use them.
+ */
 export function actionsComposer(options: ActionOptions): Composer<BotContext> {
-  const { store, linear, people, logger, doneStateName } = options;
+  const { store, linear, people, logger, doneStateName, departments } = options;
   const composer = new Composer<BotContext>();
   // Two presses of Done on one issue must not both write to Linear.
   const lock = new KeyedLock();
 
-  /** Reminders live in private chats only; a press anywhere else, or on a message the bot cannot edit, is stale. */
-  async function authorise(ctx: BotContext): Promise<{ member: Member; chatId: number; messageId: number } | null> {
+  /** Reminders live in the department group and in private chats; a press anywhere else is stale. */
+  async function target(ctx: BotContext): Promise<Target | null> {
     const message = ctx.callbackQuery?.message;
-    if (!message || message.chat.type !== 'private') {
+    const isPrivate = message?.chat.type === 'private';
+    if (!message || !(isPrivate || message.chat.id === departments?.chatId)) {
       await ctx.answerCallbackQuery({ text: copy.toast.stale });
       return null;
     }
-    const member = await identify(ctx, store, people);
-    if (!member) {
-      await ctx.answerCallbackQuery({ text: copy.toast.notForYou, show_alert: true });
-      return null;
+    return { chatId: message.chat.id, messageId: message.message_id, isPrivate };
+  }
+
+  /**
+   * Whether the presser is `owner`: by stored Telegram id, or, while the
+   * owner has none, by the Telegram username of their entry in people.json,
+   * in which case the id is stored (the person is linked). Anyone else is
+   * refused with a short toast and nothing changes.
+   */
+  async function allowOwner(ctx: BotContext, owner: PersonRecord | null, fallbackName?: string | null): Promise<boolean> {
+    const entry: PersonEntry | undefined = owner ? people.findByEmail(owner.email) : undefined;
+    if (owner && entry && ctx.from) {
+      if (owner.telegramId === ctx.from.id) return true;
+      if (owner.telegramId === null && ctx.from.username?.toLowerCase() === entry.telegramUsername.toLowerCase()) {
+        try {
+          await store.linkTelegram(owner.id, ctx.from.id);
+          logger.info({ event: 'person_linked' }, 'person linked');
+          return true;
+        } catch (error) {
+          if (!(error instanceof PersonConflictError)) throw error;
+        }
+      }
     }
-    return { member, chatId: message.chat.id, messageId: message.message_id };
+    await ctx.answerCallbackQuery({ text: copy.toast.only(firstName(entry?.name ?? fallbackName)) });
+    return false;
   }
 
   async function edit(
     ctx: BotContext,
-    target: { chatId: number; messageId: number },
+    where: Target,
     text: string,
     keyboard: ReturnType<typeof openKeyboard>,
   ): Promise<void> {
     try {
       // Without reply_markup Telegram removes the inline keyboard.
-      await ctx.api.editMessageText(target.chatId, target.messageId, text, keyboard ? { reply_markup: keyboard } : {});
+      await ctx.api.editMessageText(where.chatId, where.messageId, text, keyboard ? { reply_markup: keyboard } : {});
     } catch (error) {
       logError(logger, error, 'reminder_edit_failed');
     }
   }
 
   composer.callbackQuery(new RegExp(`^${DONE_PREFIX}`), async (ctx) => {
-    const auth = await authorise(ctx);
-    if (!auth) return;
+    const where = await target(ctx);
+    if (!where) return;
     const issueId = ctx.callbackQuery.data.slice(DONE_PREFIX.length);
-    await lock.run(issueId, () => markDone(ctx, auth, issueId));
+    await lock.run(issueId, () => markDone(ctx, where, issueId));
   });
 
-  async function markDone(
-    ctx: BotContext,
-    auth: { member: Member; chatId: number; messageId: number },
-    issueId: string,
-  ): Promise<void> {
-    const { member } = auth;
+  async function markDone(ctx: BotContext, where: Target, issueId: string): Promise<void> {
     let issue: LinearIssue | null;
     try {
       issue = await linear.getIssue(issueId);
@@ -78,10 +112,9 @@ export function actionsComposer(options: ActionOptions): Composer<BotContext> {
       await ctx.answerCallbackQuery({ text: copy.toast.issueGone });
       return;
     }
-    if (issue.assigneeId !== member.person.linearUserId) {
-      await ctx.answerCallbackQuery({ text: copy.toast.notAssignee, show_alert: true });
-      return;
-    }
+    const owner = issue.assigneeId ? await store.findPersonByLinearUserId(issue.assigneeId) : null;
+    if (!(await allowOwner(ctx, owner, issue.assigneeName))) return;
+    if (!owner) return;
 
     let stateName = issue.state.name;
     const alreadyDone = !isOpen(issue, doneStateName);
@@ -108,28 +141,37 @@ export function actionsComposer(options: ActionOptions): Composer<BotContext> {
       }
       stateName = target.name;
       try {
-        await linear.addComment(issue.id, copy.doneComment(member.entry.name));
+        await linear.addComment(issue.id, copy.doneComment(people.findByEmail(owner.email)?.name ?? owner.email));
       } catch (error) {
         // The task has moved; the missing comment is logged, not undone.
         logError(logger, error, 'done_comment_failed');
       }
     }
 
-    await store.muteIssue(member.person.id, issue.id, 'DONE').catch((error: unknown) => {
+    await store.muteIssue(owner.id, issue.id, 'DONE').catch((error: unknown) => {
       logError(logger, error, 'done_mute_failed');
     });
-    await edit(ctx, auth, copy.doneText(snapshotOf(issue), stateName), undefined);
+    await edit(ctx, where, copy.doneText(snapshotOf(issue), stateName), undefined);
     await ctx.answerCallbackQuery({ text: alreadyDone ? copy.toast.alreadyDone : copy.toast.done });
   }
 
   composer.callbackQuery(new RegExp(`^${STOP_PREFIX}`), async (ctx) => {
-    const auth = await authorise(ctx);
-    if (!auth) return;
+    const where = await target(ctx);
+    if (!where) return;
     const issueId = ctx.callbackQuery.data.slice(STOP_PREFIX.length);
-    await store.muteIssue(auth.member.person.id, issueId, 'STOPPED');
+    // The message belongs to the person it was posted for: in a private chat its owner, in the group the person it mentions.
+    const owner = where.isPrivate
+      ? await store.findPersonByTelegramId(where.chatId)
+      : await store.findMessageOwner(where.chatId, where.messageId);
+    if (!owner) {
+      await ctx.answerCallbackQuery({ text: copy.toast.stale });
+      return;
+    }
+    if (!(await allowOwner(ctx, owner))) return;
+    await store.muteIssue(owner.id, issueId, 'STOPPED');
     // The message was built from a reminder or from a new-task announcement; either left a snapshot.
-    const snapshot = await store.findSnapshot(auth.member.person.id, issueId);
-    if (snapshot) await edit(ctx, auth, copy.stoppedText(snapshot), openKeyboard(snapshot.url));
+    const snapshot = await store.findSnapshot(owner.id, issueId);
+    if (snapshot) await edit(ctx, where, copy.stoppedText(snapshot), openKeyboard(snapshot.url));
     await ctx.answerCallbackQuery({ text: copy.toast.stopped });
   });
 

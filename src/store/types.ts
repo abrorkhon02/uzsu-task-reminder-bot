@@ -9,7 +9,7 @@ import type {
   ReminderRecord,
 } from '../domain/types';
 
-/** Thrown by linkPerson when the config entry or the Telegram account is already linked. */
+/** Thrown by linkTelegram when the Telegram account belongs to another person or the person has another account. */
 export class PersonConflictError extends Error {
   override readonly name = 'PersonConflictError';
 }
@@ -22,8 +22,20 @@ export interface Store {
   findPersonByTelegramId(telegramId: number): Promise<PersonRecord | null>;
   findPersonByEmail(email: string): Promise<PersonRecord | null>;
   listPeople(): Promise<PersonRecord[]>;
-  /** Links a config entry to a Telegram account; rejects with PersonConflictError when either is taken. */
-  linkPerson(data: NewPerson): Promise<PersonRecord>;
+  findPersonByLinearUserId(linearUserId: string): Promise<PersonRecord | null>;
+  /** The person of a config entry, created without a Telegram id when there is none yet. */
+  ensurePerson(data: NewPerson): Promise<PersonRecord>;
+  /**
+   * Attaches a Telegram account to a person. Idempotent for the same account;
+   * rejects with PersonConflictError when the person has another account or
+   * the account belongs to another person.
+   */
+  linkTelegram(personId: string, telegramId: number): Promise<PersonRecord>;
+  /**
+   * The person whose reminder or announcement is the message in a group
+   * chat, or null when the bot posted no such message.
+   */
+  findMessageOwner(chatId: number, messageId: number): Promise<PersonRecord | null>;
 
   /**
    * Takes the (personId, issueId, kind, dueDate) slot for a reminder about to be sent.
@@ -51,6 +63,8 @@ export interface Store {
   /** Records issues as seen without announcing them, and marks the person as seeded. */
   seedSeen(personId: string, issueIds: readonly string[], at: Date): Promise<void>;
   seenIssueIds(personId: string): Promise<Set<string>>;
+  /** Records where an announcement was posted. */
+  recordAnnouncement(personId: string, issueId: string, chatId: number, messageId: number): Promise<void>;
   /** Records an issue as seen silently (no snapshot). Idempotent. */
   markSeen(personId: string, issueId: string): Promise<void>;
   /**

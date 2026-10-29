@@ -11,7 +11,7 @@ import { PrismaStore } from '../../src/store/prismaStore';
 import type { Store } from '../../src/store/types';
 import { FakeLinear, makeIssue, STATES, TEAMS } from './fakeLinear';
 import { MemoryStore } from './memoryStore';
-import { BOT_INFO, TelegramStub, TEST_TOKEN, privateCallback, privateText, user, type ShownMessage } from './telegram';
+import { BOT_INFO, TelegramStub, TEST_TOKEN, groupCallback, privateCallback, privateText, user, type ShownMessage } from './telegram';
 
 /** Wednesday 28 October 2026, 09:00 in Berlin (CET, UTC+1: daylight saving ended on 25 October). */
 export const NINE_BERLIN = new Date('2026-10-28T08:00:00.000Z');
@@ -97,7 +97,7 @@ export interface HarnessOptions {
   doneStateName?: string;
   reminderHour?: number;
   people?: unknown;
-  /** The department group; boards and /board are off when left out. */
+  /** The department group; DEPARTMENTS_CONFIG when left out, none (boards off, nowhere to post) when null. */
   departments?: unknown;
 }
 
@@ -132,7 +132,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     logger,
     doneStateName: options.doneStateName ?? 'In Review',
     reminderHour: options.reminderHour ?? 9,
-    departments: options.departments === undefined ? null : parseDepartments(options.departments),
+    departments: options.departments === null ? null : parseDepartments(options.departments ?? DEPARTMENTS_CONFIG),
     clock: () => now.value,
     botInfo: BOT_INFO,
     sleep: (ms) => {
@@ -165,9 +165,13 @@ export async function link(h: Harness, who: (typeof TG)[keyof typeof TG]): Promi
   await h.send(privateText(who, '/start'));
 }
 
-/** Presses the button with the given callback data on a reminder message. */
+/** Presses the button with the given callback data on a message, wherever the message is shown (private chat or group). */
 export async function press(h: Harness, who: (typeof TG)[keyof typeof TG], message: ShownMessage, data: string): Promise<void> {
-  await h.send(privateCallback(who, data, message.messageId));
+  if (message.chatId < 0) {
+    await h.send(groupCallback(who, message.chatId, data, message.messageId, message.threadId));
+  } else {
+    await h.send(privateCallback(who, data, message.messageId));
+  }
 }
 
 export { makeIssue, STATES, TEAMS };

@@ -15,7 +15,9 @@ const POLL_MS = 5 * 60 * 1000;
 async function main(): Promise<void> {
   const env = parseEnv(process.env);
   const people = new PeopleDirectory(loadPeople(resolve(process.cwd(), 'config/people.json')));
+  // Reminders are posted in the department topics, so the file is required.
   const departments = loadDepartments(resolve(process.cwd(), 'config/departments.json'));
+  if (!departments) throw new ConfigError('departments config is missing: reminders are posted in the department topics');
   const logger = createLogger(env.LOG_LEVEL);
 
   // No query or parameter logging. Errors surface as exceptions and are

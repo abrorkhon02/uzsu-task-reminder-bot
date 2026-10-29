@@ -36,30 +36,29 @@ export function privateComposer(options: PrivateOptions): Composer<BotContext> {
       await ctx.reply(copy.notForYou);
       return;
     }
-    if (await store.findPersonByEmail(entry.linearEmail)) {
+    let person = await store.findPersonByEmail(entry.linearEmail);
+    if (person?.telegramId != null) {
       // The entry belongs to another Telegram account (a username that changed hands).
       await ctx.reply(copy.startAlreadyLinkedElsewhere);
       return;
     }
-    let user;
-    try {
-      user = await linear.findUserByEmail(entry.linearEmail);
-    } catch (error) {
-      logError(logger, error, 'start_linear_lookup_failed');
-      await ctx.reply(copy.startLinearDown);
-      return;
+    if (!person) {
+      let user;
+      try {
+        user = await linear.findUserByEmail(entry.linearEmail);
+      } catch (error) {
+        logError(logger, error, 'start_linear_lookup_failed');
+        await ctx.reply(copy.startLinearDown);
+        return;
+      }
+      if (!user) {
+        await ctx.reply(copy.startLinearUnknown(entry.linearEmail));
+        return;
+      }
+      person = await store.ensurePerson({ id: randomUUID(), email: entry.linearEmail, linearUserId: user.id });
     }
-    if (!user) {
-      await ctx.reply(copy.startLinearUnknown(entry.linearEmail));
-      return;
-    }
     try {
-      await store.linkPerson({
-        id: randomUUID(),
-        email: entry.linearEmail,
-        telegramId: ctx.from.id,
-        linearUserId: user.id,
-      });
+      await store.linkTelegram(person.id, ctx.from.id);
     } catch (error) {
       if (!(error instanceof PersonConflictError)) throw error;
       // Two /start taps at once: the second sees the link made by the first.

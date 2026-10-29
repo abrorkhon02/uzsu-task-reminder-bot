@@ -6,12 +6,13 @@ export type ReminderKind = (typeof REMINDER_KINDS)[number];
 
 export type MuteReason = 'STOPPED' | 'DONE';
 
-/** An executive who pressed /start and was matched to an entry of config/people.json. */
+/** An executive of config/people.json, with the Linear user resolved from the email. */
 export interface PersonRecord {
   id: string;
   /** Lower-case Linear email: the key of the config entry. */
   email: string;
-  telegramId: number;
+  /** Null until the person presses /start or one of their buttons in the group. */
+  telegramId: number | null;
   linearUserId: string;
   linkedAt: Date;
   /** When the person's existing issues were recorded as seen, silently; null before the first poll. */
@@ -21,7 +22,6 @@ export interface PersonRecord {
 export interface NewPerson {
   id: string;
   email: string;
-  telegramId: number;
   linearUserId: string;
 }
 
@@ -39,9 +39,13 @@ export interface NewReminder extends IssueSnapshot {
   kind: ReminderKind;
   dueDate: IsoDate;
   personId: string;
+  /** The group chat the reminder is posted in. */
+  chatId: number;
 }
 
-export interface ReminderRecord extends NewReminder {
+export interface ReminderRecord extends Omit<NewReminder, 'chatId'> {
+  /** Null for reminders sent to a private chat before reminders moved to the group. */
+  chatId: number | null;
   claimedAt: Date;
   /** Null while the message is being sent. */
   sentAt: Date | null;

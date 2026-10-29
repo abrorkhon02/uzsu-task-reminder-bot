@@ -50,7 +50,7 @@ export interface SmokeDeps {
   build: (env: Env) => SmokeServices;
   /** Reads config/people.json; throws ConfigError when it is missing or invalid. */
   readPeople: () => PersonEntry[];
-  /** Reads config/departments.json; null when the file is absent, ConfigError when it is invalid. */
+  /** Reads config/departments.json (required); null when the file is absent, ConfigError when it is invalid. */
   readDepartments: () => DepartmentsConfig | null;
   /** Names of the migration directories of this release. */
   migrationsOnDisk: () => string[];
@@ -230,10 +230,15 @@ export async function runSmoke(deps: SmokeDeps): Promise<CheckResult[]> {
   let departments: DepartmentsConfig | null = null;
   try {
     departments = deps.readDepartments();
-    const detail = departments
-      ? `${departments.departments.length} departments in one group`
-      : 'not configured, the boards and the group are off';
-    results.push({ name: 'departments config', ok: true, detail });
+    results.push(
+      departments
+        ? { name: 'departments config', ok: true, detail: `${departments.departments.length} departments in one group` }
+        : {
+            name: 'departments config',
+            ok: false,
+            detail: 'config/departments.json is missing; reminders are posted in the department topics',
+          },
+    );
   } catch (error) {
     results.push({ name: 'departments config', ok: false, detail: describeError(error, secrets) });
   }

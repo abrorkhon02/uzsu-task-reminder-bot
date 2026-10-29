@@ -18,7 +18,7 @@ function toPerson(row: PersonRow): PersonRecord {
   return {
     id: row.id,
     email: row.email,
-    telegramId: Number(row.telegramId),
+    telegramId: row.telegramId === null ? null : Number(row.telegramId),
     linearUserId: row.linearUserId,
     linkedAt: row.linkedAt,
     seededAt: row.seededAt,
@@ -36,6 +36,7 @@ function toReminder(row: ReminderRow): ReminderRecord {
     title: row.title,
     url: row.url,
     teamName: row.teamName,
+    chatId: row.chatId === null ? null : Number(row.chatId),
     claimedAt: row.claimedAt,
     sentAt: row.sentAt,
     messageId: row.messageId,
@@ -64,21 +65,51 @@ export class PrismaStore implements Store {
     return rows.map(toPerson);
   }
 
-  async linkPerson(data: NewPerson): Promise<PersonRecord> {
+  async findPersonByLinearUserId(linearUserId: string): Promise<PersonRecord | null> {
+    const row = await this.prisma.person.findFirst({ where: { linearUserId } });
+    return row ? toPerson(row) : null;
+  }
+
+  async ensurePerson(data: NewPerson): Promise<PersonRecord> {
+    const email = data.email.toLowerCase();
     try {
-      const row = await this.prisma.person.create({
-        data: {
-          id: data.id,
-          email: data.email.toLowerCase(),
-          telegramId: BigInt(data.telegramId),
-          linearUserId: data.linearUserId,
-        },
-      });
+      const row = await this.prisma.person.create({ data: { id: data.id, email, linearUserId: data.linearUserId } });
       return toPerson(row);
     } catch (error) {
-      if (isUniqueViolation(error)) throw new PersonConflictError('already linked');
+      if (!isUniqueViolation(error)) throw error;
+      const existing = await this.prisma.person.findUnique({ where: { email } });
+      if (!existing) throw error;
+      return toPerson(existing);
+    }
+  }
+
+  async linkTelegram(personId: string, telegramId: number): Promise<PersonRecord> {
+    try {
+      const result = await this.prisma.person.updateMany({
+        where: { id: personId, OR: [{ telegramId: null }, { telegramId: BigInt(telegramId) }] },
+        data: { telegramId: BigInt(telegramId) },
+      });
+      if (result.count === 0) throw new PersonConflictError('person has another account');
+    } catch (error) {
+      if (isUniqueViolation(error)) throw new PersonConflictError('account belongs to another person');
       throw error;
     }
+    const row = await this.prisma.person.findUniqueOrThrow({ where: { id: personId } });
+    return toPerson(row);
+  }
+
+  async findMessageOwner(chatId: number, messageId: number): Promise<PersonRecord | null> {
+    const chat = BigInt(chatId);
+    const reminder = await this.prisma.sentReminder.findFirst({
+      where: { chatId: chat, messageId },
+      select: { personId: true },
+    });
+    const personId =
+      reminder?.personId ??
+      (await this.prisma.seenIssue.findFirst({ where: { chatId: chat, messageId }, select: { personId: true } }))?.personId;
+    if (!personId) return null;
+    const row = await this.prisma.person.findUnique({ where: { id: personId } });
+    return row ? toPerson(row) : null;
   }
 
   async claimReminder(data: NewReminder): Promise<ReminderRecord | null> {
@@ -94,6 +125,7 @@ export class PrismaStore implements Store {
           title: data.title,
           url: data.url,
           teamName: data.teamName,
+          chatId: BigInt(data.chatId),
         },
       });
       return toReminder(row);
@@ -161,6 +193,10 @@ export class PrismaStore implements Store {
   async seenIssueIds(personId: string): Promise<Set<string>> {
     const rows = await this.prisma.seenIssue.findMany({ where: { personId }, select: { issueId: true } });
     return new Set(rows.map((row) => row.issueId));
+  }
+
+  async recordAnnouncement(personId: string, issueId: string, chatId: number, messageId: number): Promise<void> {
+    await this.prisma.seenIssue.updateMany({ where: { personId, issueId }, data: { chatId: BigInt(chatId), messageId } });
   }
 
   async markSeen(personId: string, issueId: string): Promise<void> {
