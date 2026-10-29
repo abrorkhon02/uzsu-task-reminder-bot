@@ -1,0 +1,105 @@
+import { Bot, type BotConfig, type Transformer } from 'grammy';
+import type { UserFromGetMe } from 'grammy/types';
+import type { PeopleDirectory } from './config';
+import { toast } from './copy';
+import { systemClock, type Clock } from './domain/dates';
+import type { LinearClient } from './linear/types';
+import { logError, type Logger } from './logger';
+import { actionsComposer } from './bot/actions';
+import type { BotContext } from './bot/context';
+import { groupGuard } from './bot/groupGuard';
+import { privateComposer } from './bot/private';
+import { syncCommands } from './bot/profile';
+import { MAX_RETRY_ATTEMPTS, MAX_RETRY_DELAY_SECONDS, rateLimitRetry } from './bot/rateLimitRetry';
+import { ReminderService } from './services/reminders';
+import type { Store } from './store/types';
+import { realSleep, type Sleep } from './text';
+
+export interface AppOptions {
+  token: string;
+  store: Store;
+  linear: LinearClient;
+  people: PeopleDirectory;
+  logger: Logger;
+  doneStateName: string;
+  reminderHour: number;
+  clock?: Clock;
+  /** Set in tests so the bot never calls getMe. */
+  botInfo?: UserFromGetMe;
+  /** Delay function for 429 waits; tests pass one that does not wait. */
+  sleep?: Sleep;
+  /**
+   * Innermost API transformer, installed before the HTML parse mode so it
+   * sees the final payload. Tests pass the offline Telegram stub here.
+   */
+  transport?: Transformer;
+}
+
+export interface App {
+  bot: Bot<BotContext>;
+  reminders: ReminderService;
+  /** Sets the command menu where it differs from copy.ts. */
+  syncCommands: () => Promise<boolean>;
+}
+
+/** Methods whose text is sent in HTML parse mode. */
+const HTML_METHODS = new Set(['sendMessage', 'editMessageText']);
+
+/**
+ * Every message and edit is sent in HTML parse mode. copy.ts escapes all
+ * Linear and user text, so input is never read as markup. Link previews are
+ * off: a preview card under every reminder would bury the text.
+ */
+export const htmlParseMode: Transformer = (prev, method, payload, signal) => {
+  if (HTML_METHODS.has(method) && payload) {
+    const options = {
+      ...('parse_mode' in payload ? {} : { parse_mode: 'HTML' }),
+      ...('link_preview_options' in payload ? {} : { link_preview_options: { is_disabled: true } }),
+    };
+    return prev(method, { ...payload, ...options } as typeof payload, signal);
+  }
+  return prev(method, payload, signal);
+};
+
+export function createApp(options: AppOptions): App {
+  const clock = options.clock ?? systemClock;
+  const config: BotConfig<BotContext> = options.botInfo ? { botInfo: options.botInfo } : {};
+  const bot = new Bot<BotContext>(options.token, config);
+  if (options.transport) bot.api.config.use(options.transport);
+  // Flood control (429): wait as Telegram asks and repeat the call.
+  bot.api.config.use(
+    rateLimitRetry({
+      maxRetryAttempts: MAX_RETRY_ATTEMPTS,
+      maxDelaySeconds: MAX_RETRY_DELAY_SECONDS,
+      sleep: options.sleep ?? realSleep,
+    }),
+  );
+  bot.api.config.use(htmlParseMode);
+
+  // Errors are logged by name and code only; the update is never logged.
+  bot.catch((error) => logError(options.logger, error.error, 'update_failed'));
+
+  const shared = {
+    store: options.store,
+    linear: options.linear,
+    people: options.people,
+    logger: options.logger,
+    doneStateName: options.doneStateName,
+  };
+  bot.use(groupGuard(options.logger));
+  bot.use(actionsComposer(shared));
+  bot.use(privateComposer({ ...shared, clock, reminderHour: options.reminderHour }));
+  // Any other button press, for example one on a very old message.
+  bot.on('callback_query', async (ctx) => {
+    await ctx.answerCallbackQuery({ text: toast.stale });
+  });
+
+  const reminders = new ReminderService({
+    ...shared,
+    api: bot.api,
+    clock,
+    reminderHour: options.reminderHour,
+  });
+
+  return { bot, reminders, syncCommands: () => syncCommands(bot.api) };
+}

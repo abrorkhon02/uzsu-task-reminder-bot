@@ -1,0 +1,368 @@
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { RETRY_DELAY_MS } from '../../src/services/reminders';
+import { LAST_RUN_KEY } from '../../src/store/types';
+import {
+  createHarness,
+  LINEAR_IDS,
+  link,
+  makeIssue,
+  NINE_BERLIN,
+  STATES,
+  TEAMS,
+  testPrisma,
+  TG,
+  usingPrisma,
+  type Harness,
+} from '../helpers/harness';
+
+// Wednesday 28 October 2026, 09:00 in Berlin.
+const DUE_IN_3 = '2026-10-31';
+const DUE_TODAY = '2026-10-28';
+const DUE_YESTERDAY = '2026-10-27';
+
+let h: Harness;
+beforeEach(async () => {
+  h = await createHarness();
+  await link(h, TG.amina);
+  h.tg.reset();
+});
+afterAll(async () => {
+  if (usingPrisma()) await testPrisma().$disconnect();
+});
+
+function assign(spec: Parameters<typeof makeIssue>[0]): void {
+  h.linear.setIssue(makeIssue({ assigneeId: LINEAR_IDS.amina, ...spec }));
+}
+
+function texts(): string[] {
+  return h.tg.textsTo(TG.amina.id);
+}
+
+function advanceDays(days: number): void {
+  h.now.value = new Date(h.now.value.getTime() + days * 24 * 60 * 60 * 1000);
+}
+
+describe('which day sends which reminder', () => {
+  it('sends one message for each of the three kinds, with its line and its due date', async () => {
+    assign({ id: 'i1', identifier: 'OPS-1', title: 'Book the hall', dueDate: DUE_IN_3 });
+    assign({ id: 'i2', identifier: 'OPS-2', title: 'Pay the invoice', dueDate: DUE_TODAY });
+    assign({ id: 'i3', identifier: 'OPS-3', title: 'Send the report', dueDate: DUE_YESTERDAY });
+
+    const summary = await h.app.reminders.run();
+
+    expect(summary).toMatchObject({ date: '2026-10-28', people: 1, sent: 3, duplicates: 0, failures: 0 });
+    const byId = (id: string) => texts().find((t) => t.includes(id))!;
+    expect(byId('OPS-1')).toBe('⏳ Due in 3 days\nOPS-1 Book the hall\nTeam: Operations\nDue: Sat 31 Oct');
+    expect(byId('OPS-2')).toBe('⏰ Due today\nOPS-2 Pay the invoice\nTeam: Operations\nDue: Wed 28 Oct');
+    expect(byId('OPS-3')).toBe('⚠️ Overdue since yesterday\nOPS-3 Send the report\nTeam: Operations\nDue: Tue 27 Oct');
+  });
+
+  it.each([
+    ['4 days ahead', '2026-11-01'],
+    ['2 days ahead', '2026-10-30'],
+    ['tomorrow', '2026-10-29'],
+    ['2 days ago', '2026-10-26'],
+    ['a week ago', '2026-10-21'],
+    ['next month', '2026-11-28'],
+  ])('sends nothing for a task due %s', async (_label, dueDate) => {
+    assign({ id: 'i1', dueDate });
+    expect(await h.app.reminders.run()).toMatchObject({ sent: 0 });
+    expect(texts()).toEqual([]);
+  });
+
+  it('uses the Berlin date, also late in the evening when UTC is a day behind', async () => {
+    assign({ id: 'i1', dueDate: '2026-10-29' });
+    // 22:30 UTC on 28 October is 23:30 in Berlin: still the 28th, so a task due the 29th is not yet due.
+    h.now.value = new Date('2026-10-28T22:30:00Z');
+    expect(await h.app.reminders.run()).toMatchObject({ date: '2026-10-28', sent: 0 });
+    // 23:30 UTC is 00:30 on the 29th in Berlin: due today.
+    h.now.value = new Date('2026-10-28T23:30:00Z');
+    expect(await h.app.reminders.run()).toMatchObject({ date: '2026-10-29', sent: 1 });
+    expect(texts()[0]).toContain('Due today');
+  });
+
+  it('follows a due date at the end of a month', async () => {
+    assign({ id: 'i1', identifier: 'OPS-1', dueDate: '2026-11-02' });
+    h.now.value = new Date('2026-10-30T08:00:00Z');
+    expect(await h.app.reminders.run()).toMatchObject({ sent: 1 });
+    expect(texts()[0]).toContain('Due in 3 days');
+    expect(texts()[0]).toContain('Due: Mon 2 Nov');
+  });
+});
+
+describe('which tasks are reminded', () => {
+  it('skips completed, canceled and done-state tasks, tasks without a due date, and tasks of other people', async () => {
+    assign({ id: 'ok', identifier: 'OPS-1', dueDate: DUE_TODAY });
+    assign({ id: 'completed', identifier: 'OPS-2', dueDate: DUE_TODAY, state: STATES.done });
+    assign({ id: 'canceled', identifier: 'OPS-3', dueDate: DUE_TODAY, state: STATES.canceled });
+    assign({ id: 'review', identifier: 'OPS-4', dueDate: DUE_TODAY, state: STATES.review });
+    assign({ id: 'nodue', identifier: 'OPS-5', dueDate: null });
+    h.linear.setIssue(makeIssue({ id: 'other', identifier: 'OPS-6', dueDate: DUE_TODAY, assigneeId: LINEAR_IDS.bek }));
+    h.linear.setIssue(makeIssue({ id: 'unassigned', identifier: 'OPS-7', dueDate: DUE_TODAY, assigneeId: null }));
+
+    await h.app.reminders.run();
+
+    expect(texts()).toHaveLength(1);
+    expect(texts()[0]).toContain('OPS-1');
+  });
+
+  it('matches the done state by name ignoring case, and uses the configured name', async () => {
+    const custom = await createHarness({ doneStateName: 'ready for qa' });
+    await link(custom, TG.amina);
+    custom.tg.reset();
+    custom.linear.teamStates.set(TEAMS.ops.id, [STATES.progress, { id: 'st-qa', name: 'Ready for QA', type: 'started' }]);
+    custom.linear.setIssue(makeIssue({ id: 'qa', identifier: 'OPS-1', dueDate: DUE_TODAY, assigneeId: LINEAR_IDS.amina, state: { id: 'st-qa', name: 'Ready for QA', type: 'started' } }));
+    custom.linear.setIssue(makeIssue({ id: 'review', identifier: 'OPS-2', dueDate: DUE_TODAY, assigneeId: LINEAR_IDS.amina, state: STATES.review }));
+
+    await custom.app.reminders.run();
+
+    // With "ready for qa" configured, In Review is an ordinary open state.
+    expect(custom.tg.textsTo(TG.amina.id).map((t) => t.match(/OPS-\d/)![0])).toEqual(['OPS-2']);
+  });
+
+  it('skips a task whose reminders were switched off for that person', async () => {
+    assign({ id: 'muted', identifier: 'OPS-1', dueDate: DUE_TODAY });
+    assign({ id: 'live', identifier: 'OPS-2', dueDate: DUE_TODAY });
+    const person = (await h.store.findPersonByTelegramId(TG.amina.id))!;
+    await h.store.muteIssue(person.id, 'muted', 'STOPPED');
+
+    await h.app.reminders.run();
+
+    expect(texts()).toHaveLength(1);
+    expect(texts()[0]).toContain('OPS-2');
+  });
+
+  it('reminds only people who have pressed /start and are still listed in the config', async () => {
+    h.linear.setIssue(makeIssue({ id: 'b1', identifier: 'OPS-9', dueDate: DUE_TODAY, assigneeId: LINEAR_IDS.bek }));
+    await h.app.reminders.run();
+    // Bek is in the config but never pressed /start: no Linear call for him, no message.
+    expect(h.linear.callsOf('listAssignedOpenIssues')).toEqual([[LINEAR_IDS.amina]]);
+    expect(h.tg.textsTo(TG.bek.id)).toEqual([]);
+
+    // Amina's entry is removed from the config at the next start: she is skipped.
+    const removed = await createHarness({
+      store: h.store,
+      linear: h.linear,
+      people: [{ name: 'Bekzod Nurov', telegramUsername: 'bekzod_n', linearEmail: 'bekzod@example.org' }],
+    });
+    assign({ id: 'a1', identifier: 'OPS-1', dueDate: DUE_TODAY });
+    expect(await removed.app.reminders.run()).toMatchObject({ people: 0, sent: 0 });
+  });
+});
+
+describe('no reminder is sent twice', () => {
+  it('sends nothing the second time the same day', async () => {
+    assign({ id: 'i1', dueDate: DUE_TODAY });
+    expect(await h.app.reminders.run()).toMatchObject({ sent: 1, duplicates: 0 });
+    expect(await h.app.reminders.run()).toMatchObject({ sent: 0, duplicates: 1 });
+    expect(texts()).toHaveLength(1);
+  });
+
+  it('sends nothing after a restart', async () => {
+    assign({ id: 'i1', dueDate: DUE_TODAY });
+    await h.app.reminders.run();
+
+    const restarted = await createHarness({ store: h.store, linear: h.linear });
+    expect(await restarted.app.reminders.run()).toMatchObject({ sent: 0, duplicates: 1 });
+    expect(restarted.tg.textsTo(TG.amina.id)).toEqual([]);
+  });
+
+  it('records the delivery with the message id', async () => {
+    assign({ id: 'i1', dueDate: DUE_TODAY });
+    await h.app.reminders.run();
+    const person = (await h.store.findPersonByTelegramId(TG.amina.id))!;
+    const record = (await h.store.findLatestReminder(person.id, 'i1'))!;
+    expect(record).toMatchObject({ kind: 'DUE', dueDate: DUE_TODAY, identifier: 'OPS-1', teamName: 'Operations' });
+    expect(record.messageId).toBe(h.tg.messagesTo(TG.amina.id)[0]!.messageId);
+    expect(record.sentAt).not.toBeNull();
+  });
+
+  it('sends the reminders of the following days as new ones', async () => {
+    assign({ id: 'i1', dueDate: DUE_TODAY });
+    await h.app.reminders.run(); // DUE
+    advanceDays(1);
+    await h.app.reminders.run(); // OVERDUE
+    advanceDays(1);
+    await h.app.reminders.run(); // nothing more
+    expect(texts().map((t) => t.split('\n')[0])).toEqual(['⏰ Due today', '⚠️ Overdue since yesterday']);
+  });
+
+  it('treats a changed due date as a new task: its reminders follow the new date', async () => {
+    assign({ id: 'i1', dueDate: DUE_IN_3 });
+    await h.app.reminders.run(); // BEFORE for 31 Oct, sent on 28 Oct
+    expect(texts()).toHaveLength(1);
+
+    // The deadline moves to 1 Nov, which makes today (29 Oct) its three-days-ahead day.
+    assign({ id: 'i1', dueDate: '2026-11-01' });
+    advanceDays(1);
+    await h.app.reminders.run();
+    expect(texts()).toHaveLength(2);
+    expect(texts()[1]).toContain('Due in 3 days');
+    expect(texts()[1]).toContain('Due: Sun 1 Nov');
+
+    // The old date no longer produces reminders, and the new one is not repeated.
+    advanceDays(2);
+    await h.app.reminders.run(); // 31 Oct: the old due date; the issue is now due 1 Nov
+    expect(texts()).toHaveLength(2);
+    advanceDays(1);
+    await h.app.reminders.run(); // 1 Nov: DUE for the new date
+    expect(texts()).toHaveLength(3);
+    expect(texts()[2]).toContain('Due today');
+  });
+});
+
+describe('delivery failures', () => {
+  it('releases the claim when the message cannot be sent, so the next run sends it', async () => {
+    assign({ id: 'i1', dueDate: DUE_TODAY });
+    h.tg.failNext('sendMessage', 500, 'Internal Server Error');
+
+    expect(await h.app.reminders.run()).toMatchObject({ sent: 0, failures: 1 });
+    expect(texts()).toEqual([]);
+
+    expect(await h.app.reminders.run()).toMatchObject({ sent: 1, failures: 0 });
+    expect(texts()).toHaveLength(1);
+  });
+
+  it('does not count a person who blocked the bot as a failure, and still releases the claim', async () => {
+    assign({ id: 'i1', dueDate: DUE_TODAY });
+    h.tg.failNext('sendMessage', 403, 'Forbidden: bot was blocked by the user');
+    expect(await h.app.reminders.run()).toMatchObject({ sent: 0, failures: 0 });
+    expect(await h.app.reminders.run()).toMatchObject({ sent: 1 });
+  });
+
+  it('waits out Telegram flood control and still delivers once', async () => {
+    assign({ id: 'i1', dueDate: DUE_TODAY });
+    h.tg.rateLimitNext('sendMessage', 4);
+    expect(await h.app.reminders.run()).toMatchObject({ sent: 1, failures: 0 });
+    expect(h.sleeps).toEqual([4000]);
+    expect(texts()).toHaveLength(1);
+  });
+
+  it('keeps the claim when only the delivery record fails, so the reminder is never sent twice', async () => {
+    assign({ id: 'i1', dueDate: DUE_TODAY });
+    const original = h.store.markReminderSent.bind(h.store);
+    h.store.markReminderSent = () => Promise.reject(new Error('database went away'));
+    expect(await h.app.reminders.run()).toMatchObject({ sent: 1, failures: 0 });
+    h.store.markReminderSent = original;
+    expect(await h.app.reminders.run()).toMatchObject({ sent: 0, duplicates: 1 });
+    expect(texts()).toHaveLength(1);
+  });
+
+  it('goes on with the other tasks when one cannot be recorded', async () => {
+    assign({ id: 'bad', identifier: 'OPS-1', dueDate: DUE_TODAY });
+    assign({ id: 'good', identifier: 'OPS-2', dueDate: DUE_TODAY });
+    const original = h.store.claimReminder.bind(h.store);
+    h.store.claimReminder = (data) => (data.issueId === 'bad' ? Promise.reject(new Error('value too long')) : original(data));
+    expect(await h.app.reminders.run()).toMatchObject({ sent: 1, failures: 1 });
+    expect(texts()).toHaveLength(1);
+    expect(texts()[0]).toContain('OPS-2');
+  });
+
+  it('skips a person whose tasks cannot be read, reminds the others, and logs by name only', async () => {
+    await link(h, TG.bek);
+    h.tg.reset();
+    assign({ id: 'a1', identifier: 'OPS-1', dueDate: DUE_TODAY });
+    h.linear.setIssue(makeIssue({ id: 'b1', identifier: 'OPS-2', dueDate: DUE_TODAY, assigneeId: LINEAR_IDS.bek }));
+    h.linear.failNext('listAssignedOpenIssues');
+
+    const summary = await h.app.reminders.run();
+
+    expect(summary).toMatchObject({ people: 2, sent: 1, failures: 1 });
+    expect(h.logs.join('')).toContain('reminder_issue_fetch_failed');
+    expect(h.logs.join('')).not.toContain('fake failure');
+  });
+});
+
+describe('the daily run and the catch-up', () => {
+  const lastRun = () => h.store.getState(LAST_RUN_KEY);
+
+  it('does nothing before the reminder hour in Berlin', async () => {
+    assign({ id: 'i1', dueDate: DUE_TODAY });
+    h.now.value = new Date('2026-10-28T07:59:00Z'); // 08:59 in Berlin
+    expect(await h.app.reminders.runIfDue()).toBeNull();
+    expect(texts()).toEqual([]);
+    expect(await lastRun()).toBeNull();
+  });
+
+  it('runs at the reminder hour, records the day, and does not run again that day', async () => {
+    assign({ id: 'i1', dueDate: DUE_TODAY });
+    h.now.value = new Date('2026-10-28T08:00:00Z'); // 09:00 in Berlin
+    expect(await h.app.reminders.runIfDue()).toMatchObject({ sent: 1 });
+    expect(await lastRun()).toBe('2026-10-28');
+    h.now.value = new Date('2026-10-28T15:00:00Z');
+    expect(await h.app.reminders.runIfDue()).toBeNull();
+    expect(texts()).toHaveLength(1);
+  });
+
+  it('runs the next day again', async () => {
+    assign({ id: 'i1', dueDate: DUE_TODAY });
+    await h.app.reminders.runIfDue();
+    advanceDays(1);
+    expect(await h.app.reminders.runIfDue()).toMatchObject({ date: '2026-10-29', sent: 1 });
+    expect(await lastRun()).toBe('2026-10-29');
+  });
+
+  it('catches up at startup when today\'s run has not completed', async () => {
+    assign({ id: 'i1', dueDate: DUE_TODAY });
+    h.now.value = new Date('2026-10-28T15:20:00Z'); // 16:20 in Berlin, the bot was down at 09:00
+    const restarted = await createHarness({ store: h.store, linear: h.linear, now: h.now.value });
+    expect(await restarted.app.reminders.runIfDue()).toMatchObject({ sent: 1 });
+    expect(restarted.tg.textsTo(TG.amina.id)).toHaveLength(1);
+  });
+
+  it('does not catch up after a restart when today\'s run completed', async () => {
+    assign({ id: 'i1', dueDate: DUE_TODAY });
+    await h.app.reminders.runIfDue();
+    const restarted = await createHarness({ store: h.store, linear: h.linear, now: new Date('2026-10-28T15:20:00Z') });
+    expect(await restarted.app.reminders.runIfDue()).toBeNull();
+    expect(restarted.tg.textsTo(TG.amina.id)).toEqual([]);
+  });
+
+  it('does not back-fill days the bot missed', async () => {
+    // Down from the 28th to the 30th. A task due the 28th would have had its
+    // DUE reminder on the 28th and OVERDUE on the 29th; on the 30th it gets nothing.
+    assign({ id: 'missed', identifier: 'OPS-1', dueDate: DUE_TODAY });
+    assign({ id: 'today', identifier: 'OPS-2', dueDate: '2026-10-30' });
+    h.now.value = new Date('2026-10-30T14:00:00Z');
+    const restarted = await createHarness({ store: h.store, linear: h.linear, now: h.now.value });
+    expect(await restarted.app.reminders.runIfDue()).toMatchObject({ date: '2026-10-30', sent: 1 });
+    const sent = restarted.tg.textsTo(TG.amina.id);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain('OPS-2');
+  });
+
+  it('keeps the day open after a failure and retries once the delay has passed, without repeats', async () => {
+    await link(h, TG.bek);
+    h.tg.reset();
+    assign({ id: 'a1', identifier: 'OPS-1', dueDate: DUE_TODAY });
+    h.linear.setIssue(makeIssue({ id: 'b1', identifier: 'OPS-2', dueDate: DUE_TODAY, assigneeId: LINEAR_IDS.bek }));
+    h.linear.failNext('listAssignedOpenIssues'); // Amina's read fails; Bek's succeeds
+
+    expect(await h.app.reminders.runIfDue()).toMatchObject({ sent: 1, failures: 1 });
+    expect(await lastRun()).toBeNull();
+
+    // Too soon: the next tick leaves it alone.
+    h.now.value = new Date(h.now.value.getTime() + RETRY_DELAY_MS - 1000);
+    expect(await h.app.reminders.runIfDue()).toBeNull();
+
+    h.now.value = new Date(h.now.value.getTime() + 2000);
+    expect(await h.app.reminders.runIfDue()).toMatchObject({ sent: 1, duplicates: 1, failures: 0 });
+    expect(await lastRun()).toBe('2026-10-28');
+    expect(h.tg.textsTo(TG.bek.id)).toHaveLength(1);
+    expect(texts()).toHaveLength(1);
+  });
+
+  it('never runs two at once', async () => {
+    assign({ id: 'i1', dueDate: DUE_TODAY });
+    const [a, b] = await Promise.all([h.app.reminders.runIfDue(), h.app.reminders.runIfDue()]);
+    expect([a, b].filter((r) => r !== null)).toHaveLength(1);
+    expect(texts()).toHaveLength(1);
+  });
+
+  it('uses the configured hour', async () => {
+    const late = await createHarness({ reminderHour: 11, now: NINE_BERLIN });
+    expect(await late.app.reminders.runIfDue()).toBeNull();
+    late.now.value = new Date('2026-10-28T10:00:00Z'); // 11:00 in Berlin
+    expect(await late.app.reminders.runIfDue()).not.toBeNull();
+  });
+});

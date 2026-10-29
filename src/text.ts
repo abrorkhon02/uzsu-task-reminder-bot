@@ -1,0 +1,39 @@
+/** Telegram's limit for one message, counted after HTML parsing. */
+export const TELEGRAM_MAX_TEXT = 4096;
+
+/** Escapes text for Telegram's HTML parse mode. Every Linear or user-supplied value goes through this. */
+export function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+export const bold = (html: string) => `<b>${html}</b>`;
+
+/** Shortens text to at most `max` characters, ending in an ellipsis when cut. */
+export function truncate(text: string, max: number): string {
+  if (text.length <= max) return text;
+  return `${text.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
+}
+
+/** Collapses line breaks and runs of spaces, so a Linear title stays on one line. */
+export function oneLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/** Only absolute https links are put into messages and buttons. */
+export function safeUrl(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** An HTML link; the label is escaped. Falls back to the plain label when the URL is not https. */
+export function link(url: string, label: string): string {
+  const safe = safeUrl(url);
+  return safe ? `<a href="${escapeHtml(safe)}">${escapeHtml(label)}</a>` : escapeHtml(label);
+}
+
+export type Sleep = (ms: number) => Promise<void>;
+export const realSleep: Sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

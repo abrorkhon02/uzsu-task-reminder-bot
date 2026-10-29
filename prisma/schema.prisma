@@ -1,0 +1,86 @@
+// Data model for the UzSU Germany task reminder bot.
+//
+// - Person: an executive from config/people.json who pressed /start. The
+//   email is the key of the config entry; telegram_id is what the bot
+//   matches from then on.
+// - SentReminder: the durable record that stops a reminder from being sent
+//   twice. A row is claimed before the message is sent and released again
+//   when the send fails (see src/services/reminders.ts).
+// - IssueMute: reminders switched off for one issue and one person, by
+//   "Stop reminding" or after "Done".
+// - BotState: small key/value rows, for example the date of the last
+//   completed daily run.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ReminderKind {
+  BEFORE
+  DUE
+  OVERDUE
+}
+
+enum MuteReason {
+  STOPPED
+  DONE
+}
+
+model Person {
+  id            String   @id @db.Uuid
+  email         String   @unique @db.VarChar(254)
+  telegramId    BigInt   @unique @map("telegram_id")
+  linearUserId  String   @map("linear_user_id") @db.VarChar(64)
+  linkedAt      DateTime @default(now()) @map("linked_at") @db.Timestamptz(3)
+
+  reminders SentReminder[]
+  mutes     IssueMute[]
+
+  @@map("people")
+}
+
+model SentReminder {
+  id         String       @id @db.Uuid
+  issueId    String       @map("issue_id") @db.VarChar(64)
+  kind       ReminderKind
+  dueDate    DateTime     @map("due_date") @db.Date
+  personId   String       @map("person_id") @db.Uuid
+  identifier String       @db.VarChar(32)
+  title      String       @db.VarChar(512)
+  url        String       @db.VarChar(1024)
+  teamName   String       @map("team_name") @db.VarChar(128)
+  claimedAt  DateTime     @default(now()) @map("claimed_at") @db.Timestamptz(3)
+  sentAt     DateTime?    @map("sent_at") @db.Timestamptz(3)
+  messageId  Int?         @map("message_id")
+
+  person Person @relation(fields: [personId], references: [id], onDelete: Cascade)
+
+  @@unique([personId, issueId, kind, dueDate], map: "sent_reminders_person_issue_kind_due_key")
+  @@index([personId, issueId])
+  @@map("sent_reminders")
+}
+
+model IssueMute {
+  id        String     @id @db.Uuid
+  personId  String     @map("person_id") @db.Uuid
+  issueId   String     @map("issue_id") @db.VarChar(64)
+  reason    MuteReason
+  createdAt DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  person Person @relation(fields: [personId], references: [id], onDelete: Cascade)
+
+  @@unique([personId, issueId], map: "issue_mutes_person_issue_key")
+  @@map("issue_mutes")
+}
+
+model BotState {
+  key   String @id @db.VarChar(64)
+  value String @db.VarChar(256)
+
+  @@map("bot_state")
+}
