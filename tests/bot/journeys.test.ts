@@ -411,22 +411,22 @@ describe('reassignment', () => {
     assign({ id: 'i1', identifier: 'OPS-1', title: 'Pay the invoice', dueDate: TODAY });
     h.tg.reset();
     await h.app.reminders.run();
-    expect(mentioning('Amina Karimova')).toHaveLength(1);
-    expect(mentioning('Bekzod Nurov')).toEqual([]);
+    expect(mentioning('Amina')).toHaveLength(1);
+    expect(mentioning('Bekzod')).toEqual([]);
 
     // The same day the task is reassigned to Bek, who is linked.
     assign({ id: 'i1', identifier: 'OPS-1', title: 'Pay the invoice', dueDate: TODAY }, LINEAR_IDS.bek);
     await h.app.reminders.run();
 
-    expect(mentioning('Bekzod Nurov')).toHaveLength(1);
-    expect(mentioning('Bekzod Nurov')[0]).toContain('HONK. Due today');
-    expect(mentioning('Bekzod Nurov')[0]).toContain('OPS-1 Pay the invoice');
-    expect(mentioning('Amina Karimova')).toHaveLength(1);
+    expect(mentioning('Bekzod')).toHaveLength(1);
+    expect(mentioning('Bekzod')[0]).toContain('HONK. Due today');
+    expect(mentioning('Bekzod')[0]).toContain('OPS-1 Pay the invoice');
+    expect(mentioning('Amina')).toHaveLength(1);
 
     // Nothing repeats for either of them.
     await h.app.reminders.run();
-    expect(mentioning('Bekzod Nurov')).toHaveLength(1);
-    expect(mentioning('Amina Karimova')).toHaveLength(1);
+    expect(mentioning('Bekzod')).toHaveLength(1);
+    expect(mentioning('Amina')).toHaveLength(1);
   });
 });
 

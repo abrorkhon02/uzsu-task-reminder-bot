@@ -1,6 +1,6 @@
-import { DAYS_BEFORE, formatDueDate } from './domain/dates';
+import { DAYS_BEFORE, formatDayMonth, formatDueDate } from './domain/dates';
 import type { IsoDate, IssueSnapshot, ReminderKind } from './domain/types';
-import { bold, escapeHtml, link, oneLine, truncate } from './text';
+import { bold, cutTitle, escapeHtml, link, oneLine, truncate } from './text';
 
 // Every word the bot says, in one place. English, British spelling. Text
 // that carries Linear or user data goes through escapeHtml (directly or via
@@ -98,6 +98,11 @@ function taskLink(task: Pick<IssueSnapshot, 'identifier' | 'title' | 'url'>): st
   return link(task.url, `${task.identifier} ${truncate(oneLine(task.title), MAX_TITLE)}`);
 }
 
+/** The task link of a message in the group: the title is cut short so the line stays on one row. */
+function groupTaskLink(task: Pick<IssueSnapshot, 'identifier' | 'title' | 'url'>): string {
+  return link(task.url, `${task.identifier} ${cutTitle(task.title)}`);
+}
+
 const KIND_LINE: Record<ReminderKind, string> = {
   BEFORE: `Due in ${DAYS_BEFORE} days`,
   DUE: 'Due today',
@@ -119,14 +124,14 @@ const KIND_HONK: Record<ReminderKind, string> = {
 export function mention(name: string, username: string, telegramId: number | null): string {
   return telegramId === null
     ? `@${escapeHtml(username)}`
-    : `<a href="tg://user?id=${telegramId}">${escapeHtml(oneLine(name))}</a>`;
+    : `<a href="tg://user?id=${telegramId}">${escapeHtml(oneLine(name).split(' ')[0] ?? '')}</a>`;
 }
 
 export function reminderText(kind: ReminderKind, issue: IssueSnapshot, dueDate: IsoDate, mentionHtml: string): string {
   return [
     `${KIND_HONK[kind]} ${bold(KIND_LINE[kind])}`,
     mentionHtml,
-    taskLink(issue),
+    groupTaskLink(issue),
     `Team: ${escapeHtml(oneLine(issue.teamName))}`,
     `Due: ${formatDueDate(dueDate)}`,
   ].join('\n');
@@ -135,21 +140,21 @@ export function reminderText(kind: ReminderKind, issue: IssueSnapshot, dueDate: 
 export function doneText(issue: IssueSnapshot, stateName: string): string {
   return [
     `✅ ${bold('Done')}`,
-    taskLink(issue),
+    groupTaskLink(issue),
     `Team: ${escapeHtml(oneLine(issue.teamName))}`,
     `Moved to ${bold(escapeHtml(stateName))} in Linear. No more reminders for this task.`,
   ].join('\n');
 }
 
 export function stoppedText(issue: Pick<IssueSnapshot, 'identifier' | 'title' | 'url'>): string {
-  return [`🔕 ${bold('Reminders are off for this task.')}`, taskLink(issue)].join('\n');
+  return [`🔕 ${bold('Reminders are off for this task.')}`, groupTaskLink(issue)].join('\n');
 }
 
 export function newTaskText(issue: IssueSnapshot, dueDate: IsoDate | null, mentionHtml: string): string {
   return [
     `\uD83E\uDEBF Honk. ${bold('New task for you:')}`,
     mentionHtml,
-    taskLink(issue),
+    groupTaskLink(issue),
     `Team: ${escapeHtml(oneLine(issue.teamName))}`,
     dueDate ? `Due: ${formatDueDate(dueDate)}` : 'No deadline',
   ].join('\n');
@@ -173,49 +178,47 @@ export const toast = {
 // Department boards.
 
 export const board = {
-  todo: 'To do',
-  inProgress: 'In progress',
-  inReview: 'In review',
-  nothing: 'Nothing here.',
+  inProgress: { emoji: '\uD83D\uDEE0', label: 'In progress' },
+  inReview: { emoji: '\uD83D\uDC40', label: 'In review' },
+  todo: { emoji: '\uD83D\uDCDD', label: 'To do' },
+  nothing: 'Nothing open. \uD83E\uDEBF',
 };
 
-/** Longest title on a board line. */
-const BOARD_TITLE = 60;
-
-export interface BoardLine extends Pick<IssueSnapshot, 'identifier' | 'title' | 'url'> {
+export interface BoardLine extends Pick<IssueSnapshot, 'title' | 'url'> {
   /** First name of the assignee. */
   assignee: string;
   dueDate: IsoDate | null;
 }
 
 export interface BoardSection {
-  heading: string;
+  heading: { emoji: string; label: string };
   /** The lines shown, at most the cap. */
   lines: BoardLine[];
   /** All tasks in the section. */
   total: number;
 }
 
+/** One task on one row: due date in bold (overdue marked), the title as the link, the assignee. */
 function boardLine(line: BoardLine, today: IsoDate): string {
-  const due = line.dueDate ? `${formatDueDate(line.dueDate)}${line.dueDate < today ? ' (overdue)' : ''}` : 'no deadline';
-  const label = `${line.identifier} ${truncate(oneLine(line.title), BOARD_TITLE)}`;
-  return `\u2022 ${link(line.url, label)} \u00B7 ${escapeHtml(line.assignee)} \u00B7 ${due}`;
+  const overdue = line.dueDate !== null && line.dueDate < today;
+  const when = line.dueDate === null ? 'no date' : line.dueDate === today ? 'today' : formatDayMonth(line.dueDate);
+  return `${overdue ? '\u26A0\uFE0F ' : ''}${bold(when)} \u00B7 ${link(line.url, cutTitle(line.title))} \u00B7 ${escapeHtml(line.assignee)}`;
 }
 
-/** The board without its footer: the part whose change makes the message worth editing. */
-export function boardBody(department: { emoji: string; name: string }, sections: readonly BoardSection[], today: IsoDate): string {
-  const blocks = sections.map((section) => {
-    const rows =
-      section.lines.length === 0
-        ? [board.nothing]
-        : [
-            ...section.lines.map((line) => boardLine(line, today)),
-            ...(section.total > section.lines.length ? [`and ${section.total - section.lines.length} more`] : []),
-          ];
-    return [bold(`${escapeHtml(section.heading)} (${section.total})`), ...rows].join('\n');
-  });
-  const title = bold(`\uD83D\uDCCB ${escapeHtml(department.emoji)} ${escapeHtml(department.name)}: open tasks`);
-  return [title, ...blocks].join('\n\n');
+/** The board without its footer: the part whose change makes the message worth editing. Empty sections are left out. */
+export function boardBody(department: { name: string }, sections: readonly BoardSection[], today: IsoDate): string {
+  const open = sections.reduce((sum, section) => sum + section.total, 0);
+  const title = `\uD83D\uDCCB ${bold(escapeHtml(oneLine(department.name).toUpperCase()))} \u00B7 ${open} open`;
+  const blocks = sections
+    .filter((section) => section.total > 0)
+    .map((section) =>
+      [
+        `${section.heading.emoji} ${bold(escapeHtml(section.heading.label))}`,
+        ...section.lines.map((line) => boardLine(line, today)),
+        ...(section.total > section.lines.length ? [`and ${section.total - section.lines.length} more in Linear`] : []),
+      ].join('\n'),
+    );
+  return [title, ...(blocks.length > 0 ? blocks : [board.nothing])].join('\n\n');
 }
 
-export const boardFooter = (time: string) => `Updated ${time} Berlin time`;
+export const boardFooter = (time: string) => `<i>Updated ${time}</i>`;

@@ -104,6 +104,12 @@ export function formatDueDate(date: IsoDate): string {
   return `${WEEKDAYS[time.getUTCDay()]} ${time.getUTCDate()} ${MONTHS[time.getUTCMonth()]}`;
 }
 
+/** A due date as day and month: "31 Oct". */
+export function formatDayMonth(date: IsoDate): string {
+  const time = new Date(utcMidnight(date));
+  return `${time.getUTCDate()} ${MONTHS[time.getUTCMonth()]}`;
+}
+
 /**
  * Whether the daily run is owed at `now`: the reminder hour of the Berlin
  * day has begun and no run has completed on that Berlin day yet. The same

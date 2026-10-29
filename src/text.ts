@@ -14,6 +14,27 @@ export function truncate(text: string, max: number): string {
   return `${text.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
 }
 
+/** Longest title in a message of the group, whole title or not. */
+export const TITLE_MAX = 42;
+
+/**
+ * Shortens a title to at most `max` characters including the ellipsis, at a
+ * word boundary when the cut leaves a reasonable part of the title, and
+ * ending without dangling punctuation.
+ */
+export function cutTitle(title: string, max: number = TITLE_MAX): string {
+  const text = oneLine(title);
+  if (text.length <= max) return text;
+  const room = max - 1;
+  let cut = text.slice(0, room);
+  // The cut fell inside a word: step back to the previous space, unless that would drop most of the title.
+  if (text[room] !== ' ') {
+    const space = cut.lastIndexOf(' ');
+    if (space >= room / 2) cut = cut.slice(0, space);
+  }
+  return `${cut.replace(/[\s,;:.\-\u2013(]+$/u, '')}…`;
+}
+
 /** Collapses line breaks and runs of spaces, so a Linear title stays on one line. */
 export function oneLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim();

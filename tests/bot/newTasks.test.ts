@@ -113,14 +113,21 @@ describe('a new assignment', () => {
     ]);
   });
 
+  it('cuts a long title to 42 characters at a word boundary and keeps the identifier', async () => {
+    await seeded();
+    assign({ id: 'new1', identifier: 'OPS-9', title: 'Research prices for printing the UzSU flag and banners' });
+    await h.app.poll();
+    expect(ops()[0]!.split('\n')[2]).toBe('OPS-9 Research prices for printing the UzSU…');
+  });
+
   it('mentions a linked person by Telegram id', async () => {
     await link(h, TG.amina);
     await seeded();
     assign({ id: 'new1', identifier: 'OPS-9', title: 'Order the banners' });
     await h.app.poll();
-    expect(mentioning('Amina Karimova')).toHaveLength(1);
+    expect(mentioning('Amina')).toHaveLength(1);
     const post = h.tg.messagesIn(GROUP.chatId, GROUP.opsTopic).at(-1)!;
-    expect(h.tg.message(GROUP.chatId, post.messageId!).html).toContain(`<a href="tg://user?id=${TG.amina.id}">Amina Karimova</a>`);
+    expect(h.tg.message(GROUP.chatId, post.messageId!).html).toContain(`<a href="tg://user?id=${TG.amina.id}">Amina</a>`);
   });
 
   it('goes to the topic of the assignee\'s department', async () => {

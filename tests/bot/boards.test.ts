@@ -42,7 +42,7 @@ function advance(ms: number): void {
 function posts() {
   return h.tg
     .callsOf('sendMessage')
-    .filter((c) => c.payload.chat_id === GROUP.chatId && String(c.payload.text).startsWith('<b>📋'));
+    .filter((c) => c.payload.chat_id === GROUP.chatId && String(c.payload.text).startsWith('📋 <b>'));
 }
 
 function edits() {
@@ -75,41 +75,52 @@ describe('the first board', () => {
     );
   });
 
-  it('shows three sections with counts, lines with assignee and due date, and the Berlin time', async () => {
+  it('shows the open count, the sections in order with their lines, and the Berlin time', async () => {
     await h.app.poll();
 
+    // Today is Wed 28 Oct 2026.
     expect(boardOf(GROUP.opsTopic)).toBe(
       [
-        '📋 🛠 Operations: open tasks',
+        '📋 OPERATIONS · 3 open',
         '',
-        'To do (1)',
-        '• OPS-1 Book the hall · Amina · Sat 31 Oct',
+        '🛠 In progress',
+        'today · Print flyers · Bekzod',
         '',
-        'In progress (1)',
-        '• OPS-2 Print flyers · Bekzod · Wed 28 Oct',
+        '👀 In review',
+        'no date · Pay the invoice · Amina',
         '',
-        'In review (1)',
-        '• OPS-3 Pay the invoice · Amina · no deadline',
+        '📝 To do',
+        '31 Oct · Book the hall · Amina',
         '',
-        'Updated 09:00 Berlin time',
+        'Updated 09:00',
       ].join('\n'),
     );
-    // Dilnoza's task is on the Finance board only, marked overdue; the empty sections say so.
+    // Dilnoza's task is on the Finance board only, marked overdue; the sections without tasks are left out.
     expect(boardOf(GROUP.financeTopic)).toBe(
+      ['📋 FINANCE · 1 open', '', '🛠 In progress', '⚠️ 27 Oct · Close the books · Dilnoza', '', 'Updated 09:00'].join('\n'),
+    );
+  });
+
+  it('is sent as HTML: bold name and dates, linked titles without identifier, italic footer', async () => {
+    await h.app.poll();
+    const post = posts().find((c) => c.payload.message_thread_id === GROUP.financeTopic)!;
+    expect(h.tg.message(GROUP.chatId, post.messageId!).html).toBe(
       [
-        '📋 💶 Finance: open tasks',
+        '📋 <b>FINANCE</b> · 1 open',
         '',
-        'To do (0)',
-        'Nothing here.',
+        '🛠 <b>In progress</b>',
+        '⚠️ <b>27 Oct</b> · <a href="https://linear.app/example/issue/FIN-1">Close the books</a> · Dilnoza',
         '',
-        'In progress (1)',
-        '• FIN-1 Close the books · Dilnoza · Tue 27 Oct (overdue)',
-        '',
-        'In review (0)',
-        'Nothing here.',
-        '',
-        'Updated 09:00 Berlin time',
+        '<i>Updated 09:00</i>',
       ].join('\n'),
+    );
+  });
+
+  it('says so when a department has nothing open', async () => {
+    const empty = await createHarness({ departments: DEPARTMENTS_CONFIG });
+    await empty.app.poll();
+    expect(plainText(String(empty.tg.callsOf('sendMessage').find((c) => c.payload.message_thread_id === GROUP.financeTopic)!.payload.text))).toBe(
+      ['📋 FINANCE · 0 open', '', 'Nothing open. 🪿', '', 'Updated 09:00'].join('\n'),
     );
   });
 
@@ -117,7 +128,7 @@ describe('the first board', () => {
     await h.app.poll();
     const post = posts().find((c) => c.payload.message_thread_id === GROUP.opsTopic)!;
     expect(h.tg.message(GROUP.chatId, post.messageId!).html).toContain(
-      '<a href="https://linear.app/example/issue/OPS-1">OPS-1 Book the hall</a>',
+      '<a href="https://linear.app/example/issue/OPS-1">Book the hall</a>',
     );
   });
 
@@ -170,9 +181,9 @@ describe('keeping a board current', () => {
     expect(edits()[0]!.payload.message_id).toBe(before!.messageId);
     expect(posts()).toEqual([]);
     const text = plainText(String(edits()[0]!.payload.text));
-    expect(text).toContain('To do (0)');
-    expect(text).toContain('In progress (1)\n• OPS-1 Book the hall · Amina · Sat 31 Oct');
-    expect(text).toContain('Updated 09:05 Berlin time');
+    expect(text).not.toContain('To do');
+    expect(text).toContain('🛠 In progress\n31 Oct · Book the hall · Amina');
+    expect(text).toContain('Updated 09:05');
     expect((await h.store.getBoard('ops'))!.contentHash).not.toBe(before!.contentHash);
     // The next poll with the same data does nothing again.
     advance(5 * 60 * 1000);
@@ -243,7 +254,8 @@ describe('what a board contains', () => {
     await h.app.poll();
 
     const text = boardOf(GROUP.opsTopic);
-    expect(text).toContain('To do (1)\n• OPS-1 Counted');
+    expect(text).toContain('📋 OPERATIONS · 1 open');
+    expect(text).toContain('📝 To do\nno date · Counted · Amina');
     for (const hidden of ['Finished', 'Dropped', 'Parked', 'Not ours', 'Unowned']) {
       expect(text).not.toContain(hidden);
       expect(boardOf(GROUP.financeTopic)).not.toContain(hidden);
@@ -266,8 +278,8 @@ describe('what a board contains', () => {
     custom.linear.setIssue(makeIssue({ id: 'r', identifier: 'OPS-2', title: 'Review', assigneeId: LINEAR_IDS.amina, state: review }));
     await custom.app.poll();
     const text = plainText(String(custom.tg.callsOf('sendMessage')[0]!.payload.text));
-    expect(text).toContain('In progress (1)\n• OPS-2 Review');
-    expect(text).toContain('In review (1)\n• OPS-1 QA');
+    expect(text).toContain('🛠 In progress\nno date · Review · Amina');
+    expect(text).toContain('👀 In review\nno date · QA · Amina');
   });
 
   it('sorts by due date with tasks without one last, and marks overdue ones', async () => {
@@ -277,10 +289,10 @@ describe('what a board contains', () => {
     put({ id: 'd', identifier: 'OPS-2', title: 'Today', dueDate: '2026-10-28', state: todo });
     await h.app.poll();
     expect(boardOf(GROUP.opsTopic).split('\n').slice(3, 7)).toEqual([
-      '• OPS-7 Overdue · Amina · Tue 20 Oct (overdue)',
-      '• OPS-2 Today · Amina · Wed 28 Oct',
-      '• OPS-3 Later · Amina · Fri 20 Nov',
-      '• OPS-10 No date · Amina · no deadline',
+      '⚠️ 20 Oct · Overdue · Amina',
+      'today · Today · Amina',
+      '20 Nov · Later · Amina',
+      'no date · No date · Amina',
     ]);
   });
 
@@ -290,19 +302,31 @@ describe('what a board contains', () => {
     }
     await h.app.poll();
     const lines = boardOf(GROUP.opsTopic).split('\n');
-    expect(lines).toContain('To do (14)');
-    const start = lines.indexOf('To do (14)');
-    expect(lines.slice(start + 1, start + 13).every((l) => l.startsWith('• OPS-'))).toBe(true);
-    expect(lines[start + 13]).toBe('and 2 more');
-    expect(lines.filter((l) => l.startsWith('• OPS-'))).toHaveLength(12);
+    expect(lines[0]).toBe('📋 OPERATIONS · 14 open');
+    const start = lines.indexOf('📝 To do');
+    expect(lines.slice(start + 1, start + 13).every((l) => / · Task \d+ · Amina$/.test(l))).toBe(true);
+    expect(lines[start + 13]).toBe('and 2 more in Linear');
+    expect(lines.filter((l) => l.endsWith(' · Amina'))).toHaveLength(12);
   });
 
-  it('shortens long titles to about 60 characters', async () => {
-    put({ id: 'long', identifier: 'OPS-1', title: `${'word '.repeat(40)}end`, state: todo });
+  it('cuts long titles at a word boundary within 42 characters', async () => {
+    put({ id: 'long', identifier: 'OPS-1', title: 'Research prices for printing the UzSU flag and banners', state: todo });
     await h.app.poll();
-    const line = boardOf(GROUP.opsTopic).split('\n').find((l) => l.startsWith('• OPS-1'))!;
-    expect(line.split(' · ')[0]!.length).toBeLessThanOrEqual(2 + 'OPS-1 '.length + 60);
-    expect(line).toContain('…');
+    expect(boardOf(GROUP.opsTopic).split('\n')).toContain('no date · Research prices for printing the UzSU… · Amina');
+  });
+
+  it('names an assignee who is not in people.json by the Linear name, never by an email', async () => {
+    const custom = await createHarness({
+      departments: {
+        ...DEPARTMENTS_CONFIG,
+        departments: [{ ...DEPARTMENTS_CONFIG.departments[0]!, members: ['olga@example.org'] }],
+      },
+    });
+    custom.linear.setIssue(makeIssue({ id: 'o', identifier: 'OPS-1', title: 'Outside help', assigneeId: 'lu-outsider', state: todo }));
+    await custom.app.poll();
+    const text = plainText(String(custom.tg.callsOf('sendMessage')[0]!.payload.text));
+    expect(text).toContain('no date · Outside help · Olga');
+    expect(text).not.toContain('@');
   });
 
   it('keeps a full board within Telegram\'s message limit by showing fewer lines', async () => {
@@ -314,8 +338,8 @@ describe('what a board contains', () => {
     const post = posts().find((c) => c.payload.message_thread_id === GROUP.opsTopic)!;
     const html = h.tg.message(GROUP.chatId, post.messageId!).html;
     expect(visibleLength(html)).toBeLessThanOrEqual(4096);
-    expect(html).toContain('To do (14)');
-    expect(html).toMatch(/and \d+ more/);
+    expect(html).toContain('📋 <b>OPERATIONS</b> · 40 open');
+    expect(html).toMatch(/and \d+ more in Linear/);
   });
 });
 
@@ -362,7 +386,7 @@ describe('/board', () => {
     await h.send(update);
 
     expect(edits()).toHaveLength(1);
-    expect(plainText(String(edits()[0]!.payload.text))).toContain('In progress (1)');
+    expect(plainText(String(edits()[0]!.payload.text))).toContain('🛠 In progress');
     expect(h.tg.callsOf('deleteMessage').map((c) => [c.payload.chat_id, c.payload.message_id])).toEqual([
       [GROUP.chatId, update.message!.message_id],
     ]);

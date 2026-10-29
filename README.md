@@ -38,23 +38,28 @@ The group is shared, so Done and Stop reminding work for the assignee only. The 
 
 ## Department boards
 
-For each department of `config/departments.json` the bot posts one message in the department's topic, pins it silently, and keeps it current:
+For each department of `config/departments.json` the bot posts one message in the department's topic, pins it silently, and keeps it current. One task is one line: due date in bold, the title as the link, the assignee's first name.
 
 ```
-📋 🛠 Operations: open tasks
+📋 OPERATIONS · 3 open
 
-To do (2)
-• OPS-1 Book the hall · Amina · Sat 31 Oct
-In progress (1)
-...
-In review (0)
-Nothing here.
+🛠 In progress
+⚠️ 27 Oct · Research prices for printing the UzSU… · Timur
+31 Oct · Publish and pin approved event brief · Nilufar
 
-Updated 14:05 Berlin time
+👀 In review
+5 Nov · Review and prioritise July team feedback · Timur
+
+📝 To do
+no date · Book the hall · Timur
+
+Updated 09:05
 ```
 
 - Tasks come from one workspace-wide query every 5 minutes (and once at startup): Linear state type `unstarted` or `started`. A task belongs to the department of its assignee, matched by email. Unassigned tasks and assignees in no department are ignored (only counts are logged).
-- **To do** is state type unstarted; **In progress** is state type started, except the `DONE_STATE_NAME` state; **In review** is the `DONE_STATE_NAME` state. Lines are sorted by due date (tasks without one last); a past due date is marked `(overdue)`. At most 12 lines per section, then "and N more"; fewer when the message would otherwise exceed Telegram's limit.
+- **In progress** is state type started, except the `DONE_STATE_NAME` state; **In review** is the `DONE_STATE_NAME` state; **To do** is state type unstarted. Sections without tasks are left out; a board with none says "Nothing open." The header counts all open tasks of the department.
+- Lines are sorted by due date (overdue first, tasks without a date last). The date is day and month, or "today"; an overdue line starts with a warning sign and keeps its date. Titles are cut at 42 characters at a word boundary. The assignee is the first word of the name in `config/people.json`, else of the Linear name, else (when Linear shows an email as the name) the part of the email before any digit or dot; an email is never shown.
+- At most 12 lines per section, then "and N more in Linear"; fewer when the message would otherwise exceed Telegram's limit.
 - The message is edited only when its content changed (a hash of the text without the footer is stored), so the footer time alone never causes an edit. If the message was deleted, the next poll posts and pins a new one.
 - `/board` in a department topic, from a person listed in `config/people.json`, refreshes that department's board at once and deletes the command message when the bot may. From anyone else it is ignored without an answer. The bot ignores everything else said in the group.
 

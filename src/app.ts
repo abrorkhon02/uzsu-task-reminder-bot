@@ -104,6 +104,7 @@ export function createApp(options: AppOptions): App {
         linear: options.linear,
         api: bot.api,
         config: options.departments,
+        people: options.people,
         doneStateName: options.doneStateName,
         logger: options.logger,
         clock,

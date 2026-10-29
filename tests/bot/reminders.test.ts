@@ -61,9 +61,9 @@ describe('which day sends which reminder', () => {
 
     expect(summary).toMatchObject({ date: '2026-10-28', people: 3, sent: 3, duplicates: 0, failures: 0 });
     const byId = (id: string) => texts().find((t) => t.includes(id))!;
-    expect(byId('OPS-1')).toBe('🪿 Honk. Due in 3 days\nAmina Karimova\nOPS-1 Book the hall\nTeam: Operations\nDue: Sat 31 Oct');
-    expect(byId('OPS-2')).toBe('🪿 HONK. Due today\nAmina Karimova\nOPS-2 Pay the invoice\nTeam: Operations\nDue: Wed 28 Oct');
-    expect(byId('OPS-3')).toBe('🪿 HONK HONK. Overdue since yesterday\nAmina Karimova\nOPS-3 Send the report\nTeam: Operations\nDue: Tue 27 Oct');
+    expect(byId('OPS-1')).toBe('🪿 Honk. Due in 3 days\nAmina\nOPS-1 Book the hall\nTeam: Operations\nDue: Sat 31 Oct');
+    expect(byId('OPS-2')).toBe('🪿 HONK. Due today\nAmina\nOPS-2 Pay the invoice\nTeam: Operations\nDue: Wed 28 Oct');
+    expect(byId('OPS-3')).toBe('🪿 HONK HONK. Overdue since yesterday\nAmina\nOPS-3 Send the report\nTeam: Operations\nDue: Tue 27 Oct');
   });
 
   it.each([
@@ -112,8 +112,8 @@ describe('which tasks are reminded', () => {
     await h.app.reminders.run();
 
     // Amina is reminded of her one eligible task; Bek, who is also in people.json, of his own.
-    expect(textsFor('Amina Karimova')).toHaveLength(1);
-    expect(textsFor('Amina Karimova')[0]).toContain('OPS-1');
+    expect(textsFor('Amina')).toHaveLength(1);
+    expect(textsFor('Amina')[0]).toContain('OPS-1');
     expect(textsFor('@bekzod_n')).toHaveLength(1);
     expect(textsFor('@bekzod_n')[0]).toContain('OPS-6');
     expect(texts()).toHaveLength(2);
@@ -209,7 +209,7 @@ describe('where reminders are posted', () => {
     h.linear.setIssue(makeIssue({ id: 'b1', identifier: 'OPS-2', dueDate: DUE_TODAY, assigneeId: LINEAR_IDS.bek }));
     await h.app.reminders.run();
     const [first, second] = h.tg.messagesIn(GROUP.chatId, GROUP.opsTopic).map((c) => h.tg.message(GROUP.chatId, c.messageId!).html);
-    expect(first!.split('\n')[1]).toBe(`<a href="tg://user?id=${TG.amina.id}">Amina Karimova</a>`);
+    expect(first!.split('\n')[1]).toBe(`<a href="tg://user?id=${TG.amina.id}">Amina</a>`);
     expect(second!.split('\n')[1]).toBe('@bekzod_n');
   });
 
@@ -463,8 +463,8 @@ describe('the daily run and the catch-up', () => {
     h.now.value = new Date(h.now.value.getTime() + 2000);
     expect(await h.app.reminders.runIfDue()).toMatchObject({ sent: 1, duplicates: 1, failures: 0 });
     expect(await lastRun()).toBe('2026-10-28');
-    expect(textsFor('Bekzod Nurov')).toHaveLength(1);
-    expect(textsFor('Amina Karimova')).toHaveLength(1);
+    expect(textsFor('Bekzod')).toHaveLength(1);
+    expect(textsFor('Amina')).toHaveLength(1);
     expect(texts()).toHaveLength(2);
   });
 

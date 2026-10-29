@@ -2,13 +2,13 @@ import { createHash } from 'node:crypto';
 import type { Api } from 'grammy';
 import { GrammyError } from 'grammy';
 import { boardBody, boardFooter, board as boardCopy, type BoardLine, type BoardSection } from '../copy';
-import type { DepartmentEntry, DepartmentsConfig } from '../config';
+import type { DepartmentEntry, DepartmentsConfig, PeopleDirectory } from '../config';
 import { berlinDate, berlinTime, type Clock } from '../domain/dates';
 import { OPEN_STATE_TYPES, type LinearClient, type LinearIssue } from '../linear/types';
 import { logError, type Logger } from '../logger';
 import type { Store } from '../store/types';
 import { visibleLength } from '../text';
-import { orderTasks } from './issues';
+import { assigneeLabel, orderTasks } from './issues';
 
 /** Lines shown per section, tried in turn until the message fits Telegram's limit. */
 export const SECTION_CAPS = [12, 10, 8, 6, 4, 3, 2, 1];
@@ -20,6 +20,7 @@ export interface BoardServiceOptions {
   linear: LinearClient;
   api: Pick<Api, 'sendMessage' | 'editMessageText' | 'pinChatMessage'>;
   config: DepartmentsConfig;
+  people: PeopleDirectory;
   doneStateName: string;
   logger: Logger;
   clock: Clock;
@@ -48,20 +49,6 @@ function departmentByEmail(config: DepartmentsConfig): Map<string, DepartmentEnt
     for (const email of department.members) map.set(email.toLowerCase(), department);
   }
   return map;
-}
-
-function firstName(name: string | null): string {
-  return name?.trim().split(/\s+/)[0] || 'Someone';
-}
-
-function toLine(issue: LinearIssue): BoardLine {
-  return {
-    identifier: issue.identifier,
-    title: issue.title,
-    url: issue.url,
-    assignee: firstName(issue.assigneeName),
-    dueDate: issue.dueDate,
-  };
 }
 
 function isGone(error: unknown): boolean {
@@ -150,12 +137,18 @@ export class BoardService {
 
   /** The body of a board (everything but the footer), shortened until it fits one message. */
   private render(department: DepartmentEntry, issues: readonly LinearIssue[], today: string): string {
-    const { doneStateName } = this.options;
+    const { doneStateName, people } = this.options;
+    const toLine = (issue: LinearIssue): BoardLine => ({
+      title: issue.title,
+      url: issue.url,
+      assignee: assigneeLabel(issue, people),
+      dueDate: issue.dueDate,
+    });
     const isReview = (issue: LinearIssue) => issue.state.name.trim().toLowerCase() === doneStateName.trim().toLowerCase();
-    const groups: { heading: string; issues: LinearIssue[] }[] = [
-      { heading: boardCopy.todo, issues: orderTasks(issues.filter((i) => !isReview(i) && i.state.type === 'unstarted')) },
+    const groups: { heading: BoardSection['heading']; issues: LinearIssue[] }[] = [
       { heading: boardCopy.inProgress, issues: orderTasks(issues.filter((i) => !isReview(i) && i.state.type === 'started')) },
       { heading: boardCopy.inReview, issues: orderTasks(issues.filter(isReview)) },
+      { heading: boardCopy.todo, issues: orderTasks(issues.filter((i) => !isReview(i) && i.state.type === 'unstarted')) },
     ];
     let body = '';
     for (const cap of SECTION_CAPS) {
