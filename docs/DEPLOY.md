@@ -152,7 +152,7 @@ Events worth knowing:
 
 | Event | Meaning |
 |---|---|
-| `reminder_run` | One daily run finished: `date`, `people`, `paused`, `noDepartment` (people with no department topic, left out), `unresolved` (emails Linear does not know), `sent`, `duplicates`, `failures`. |
+| `reminder_run` | One daily run finished: `date`, `people`, `pinged` (private pings sent), `noPing` (group posts without a ping because the person never pressed Start), `paused`, `noDepartment` (people with no department topic, left out), `unresolved` (emails Linear does not know), `sent`, `duplicates`, `failures`. |
 | `roster_unresolved` | `count` entries of `config/people.json` have no Linear account with that email; they get no reminders. |
 | `reminder_issue_fetch_failed` | Linear could not be read for one person; the run is repeated after 10 minutes. |
 | `reminder_send_failed` | Telegram refused a message; the claim was released and the run is repeated after 10 minutes (code 403, the bot may not post in the topic, is not repeated). |
@@ -161,9 +161,10 @@ Events worth knowing:
 | `board_sync_failed` | One department's board could not be posted or edited; retried at the next poll. |
 | `board_pin_failed` | A board could not be pinned (the bot lacks "Pin messages"). It is stored unpinned and the pin is retried silently at every poll, so this line repeats until the right is granted. |
 | `snooze_failed` | A snoozed reminder could not be recorded or sent; it stays scheduled and the run is repeated after 10 minutes. |
+| `ping_failed` | A private ping could not be sent (typically 403: the person blocked the bot or never started it). Logged with the error code only, never retried; the group post and its dedup are unaffected. |
 | `pause_post_failed` | The pause or resume line could not be posted in the topic; the pause itself stands. |
 | `board_message_gone` | A board message was deleted; a new one is posted. |
-| `new_task_poll` | One new-task poll finished: `people`, `paused`, `noDepartment`, `seeded`, `announced`, `held` (kept for the quiet hours), `failures`. |
+| `new_task_poll` | One new-task poll finished: `people`, `pinged`, `noPing`, `paused`, `noDepartment`, `seeded`, `announced`, `held` (kept for the quiet hours), `failures`. |
 | `new_task_send_failed` | A new-task message could not be sent; retried at the next poll (code 403, the bot may not post in the topic, is not retried). |
 | `person_linked` | A person's Telegram account was linked, by `/start` or by the first matching button press in the group. |
 | `left_unknown_chat` | The bot was added to a group or channel and left it. |
@@ -215,7 +216,7 @@ gunzip -c ~/backups/uzsu_task_reminder-YYYY-MM-DD.sql.gz | psql --dbname=uzsu_ta
 
 1. In BotFather, create the bot (`/newbot`) and copy the token into `.env`.
 2. Group use. `/setjoingroups` must stay `Enable`d: the bot has to be added to the department group. It leaves every other group or channel it is added to.
-3. Pressing Start is optional. Reminders are posted in the group, so nobody has to open a private chat with the bot; Start only enables `/tasks` and `/help` there.
+3. Each executive presses Start once. Reminders are posted in the group, silently, and the bot pings the person concerned in a private message with sound; without Start there is no private chat and no ping (the group post still goes out). Start also enables `/tasks` and `/help` there.
 
 Being in `config/people.json` is the only authorisation: a Telegram user whose username matches an entry can link to it, by `/start` or by pressing a button on one of that person's messages in the group. Check the usernames when adding an entry, because a username can change hands; once linked, the Telegram id is what counts.
 

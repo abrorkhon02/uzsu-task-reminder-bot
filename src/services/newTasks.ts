@@ -9,6 +9,7 @@ import { logError, type Logger } from '../logger';
 import type { Store } from '../store/types';
 import { isOpen, snapshotOf } from './issues';
 import { endExpiredPause, isPaused, mentionOf } from './pauses';
+import { pingPrivately } from './pings';
 import { loadRoster, type RosterMember } from './roster';
 
 export interface NewTaskServiceOptions {
@@ -30,6 +31,10 @@ export interface NewTaskSummary {
   noDepartment: number;
   /** People left out because they paused their reminders. */
   paused: number;
+  /** Private pings sent after a group post. */
+  pinged: number;
+  /** Announcements without a ping because the person has no Telegram id (never pressed Start). */
+  noPing: number;
   /** People whose existing issues were recorded silently. */
   seeded: number;
   announced: number;
@@ -55,7 +60,7 @@ export class NewTaskService {
     const { store, linear, people, logger, clock, departments } = this.options;
     const now = clock();
     const quiet = isQuietHour(now);
-    const summary: NewTaskSummary = { people: 0, noDepartment: 0, paused: 0, seeded: 0, announced: 0, held: 0, failures: 0 };
+    const summary: NewTaskSummary = { people: 0, noDepartment: 0, paused: 0, pinged: 0, noPing: 0, seeded: 0, announced: 0, held: 0, failures: 0 };
     const roster = await loadRoster({ store, linear, people, logger });
     summary.failures += roster.failures;
     for (const member of roster.members) {
@@ -116,13 +121,13 @@ export class NewTaskService {
         summary.held += 1;
         continue;
       }
-      await this.announce(member, department.topicId, chatId, issue, summary);
+      await this.announce(member, department, chatId, issue, summary);
     }
   }
 
   private async announce(
     member: RosterMember,
-    topicId: number,
+    department: DepartmentEntry,
     chatId: number,
     issue: LinearIssue,
     summary: NewTaskSummary,
@@ -134,7 +139,7 @@ export class NewTaskService {
     try {
       const text = newTaskText(snapshot, issue.dueDate, mentionOf(person, entry));
       const sent = await api.sendMessage(chatId, text, {
-        message_thread_id: topicId,
+        message_thread_id: department.topicId,
         disable_notification: true,
         reply_markup: reminderKeyboard(issue.id),
       });
@@ -143,6 +148,15 @@ export class NewTaskService {
       await store.recordAnnouncement(person.id, issue.id, chatId, sent.message_id).catch((error: unknown) => {
         logError(logger, error, 'new_task_record_failed');
       });
+      // Group messages are silent; the person is pinged privately. Whatever happens to the ping, the announcement stands.
+      const ping = await pingPrivately(
+        { api, logger },
+        person,
+        { kind: 'new task', departmentName: department.name, issue: snapshot },
+        { chatId, topicId: department.topicId, messageId: sent.message_id },
+      );
+      if (ping === 'sent') summary.pinged += 1;
+      if (ping === 'no-telegram-id') summary.noPing += 1;
     } catch (error) {
       logError(logger, error, 'new_task_send_failed');
       // A bot that was removed from the group (403) is not asked again every five minutes; any other failure is retried at the next poll.

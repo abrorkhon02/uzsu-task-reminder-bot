@@ -6,7 +6,7 @@ Telegram bot that reminds UzSU Germany executives about their Linear task deadli
 
 - **Who.** Only the executives listed in `config/people.json`. The bot resolves each entry's Linear user by email and keeps a row per person (created on first use, without a Telegram id). A person is identified in the group by Telegram id once linked, and until then by the entry's Telegram username (ignoring case); the first button press that matches by username stores the Telegram id, so a later username change keeps working. `/start` in a private chat links the account too, but is optional. The bot leaves any group or channel it is added to, except the one department group named in `config/departments.json`.
 - **Where.** Reminders and new-task messages go to the topic of the department whose `members` include the assignee's Linear email (`config/departments.json`), never to a private chat. An assignee who is not in `config/people.json`, or whose email is in no department, gets nothing (only a count is logged).
-- **Mention.** Each message has the assignee on a line of its own: a `tg://user?id=` text mention with the person's name once their Telegram id is known (it keeps notifying after a username change), otherwise `@username` from `config/people.json`. Messages are sent silently (`disable_notification`): the group is not pinged, and the mention still lands in the assignee's mentions.
+- **Mention.** Each message has the assignee on a line of its own: a `tg://user?id=` text mention with the person's name once their Telegram id is known (it keeps notifying after a username change), otherwise `@username` from `config/people.json`. Messages are sent silently (`disable_notification`): the group is not pinged, and the mention still lands in the assignee's mentions. Because a silent message notifies nobody, each group post about one person (daily and snoozed reminders, new-task notices) is followed by a private message to that person, with sound: "🪿 Honk. You have a reminder in <Department>: <task>" (or "a new task"), with one button, `Open in group`, that opens the group message (`https://t.me/c/<chat id without -100>/<topic>/<message>`). The actions stay in the group. A person who never pressed `/start` has no Telegram id and gets no ping (only a count is logged); a ping that fails, for example with 403 when the bot is blocked, is logged and not retried, and never affects the group post or its dedup. Pause and resume posts and board edits get no ping.
 - **Daily run.** Every day at 09:00 Europe/Berlin (daylight saving included; the hour is `REMINDER_HOUR`), the bot reads each person's open Linear tasks and posts one message per task when today (Berlin date) is:
   - 3 days before the due date: "Due in 3 days",
   - the due date: "Due today",
@@ -66,11 +66,11 @@ Updated 09:05
 
 ## Commands
 
-Private chat only. All of them are optional: reminders do not depend on them.
+Private chat only. Reminders do not depend on the commands, but `/start` is needed once to receive the private pings.
 
 | Command | What it does |
 |---|---|
-| `/start` | Links the Telegram account to the person's entry (also done by the first button press in the group). |
+| `/start` | Links the Telegram account to the person's entry (also done by the first button press in the group). Executives press it once: without it the bot has no private chat with them and cannot send the ping. |
 | `/tasks` | Lists the person's open tasks, soonest deadline first (at most 15, each linking to Linear), then tasks without a deadline. |
 | `/pause` | No reminders, no snooze reminders and no new-task messages for 7 days; `/pause 3d` for 1 to 14 days (the `d` is optional). The pause ends at the reminder hour on the end date, Berlin time. The person is linked on use, as with `/start`. The bot posts "⏸ <Name> paused reminders until <date>." in the person's department topic and confirms with the end date in private. Boards are unaffected. New tasks assigned during a pause are announced after it, within the quiet hours. |
 | `/resume` | Ends the pause early. Also posted in the topic: "▶️ <Name>'s reminders are back." The same line is posted when a pause runs out (by the first of the daily run and the five-minute poll that sees it). |

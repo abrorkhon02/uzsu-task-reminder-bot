@@ -260,14 +260,17 @@ describe('where reminders are posted', () => {
     expect(none.tg.callsOf('sendMessage')).toEqual([]);
   });
 
-  it('never sends a private message: not the daily run, not to a linked person', async () => {
+  it('sends a linked person nothing in private but the short ping that goes with each group post', async () => {
     assign({ id: 'i1', dueDate: DUE_TODAY });
     assign({ id: 'i2', dueDate: DUE_IN_3 });
     await h.app.reminders.run();
     await h.app.reminders.runIfDue();
     const sends = h.tg.calls.filter((c) => c.method === 'sendMessage');
-    expect(sends.length).toBeGreaterThan(0);
-    expect(sends.every((c) => (c.payload.chat_id as number) === GROUP.chatId)).toBe(true);
+    const group = sends.filter((c) => c.payload.chat_id === GROUP.chatId);
+    const private_ = sends.filter((c) => (c.payload.chat_id as number) > 0);
+    expect(group).toHaveLength(2);
+    expect(private_).toHaveLength(2);
+    expect(private_.every((c) => c.payload.chat_id === TG.amina.id && String(c.payload.text).startsWith('🪿 Honk. You have a reminder in Operations'))).toBe(true);
   });
 });
 

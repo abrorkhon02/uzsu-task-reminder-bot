@@ -11,6 +11,7 @@ import { logError, type Logger } from '../logger';
 import { LAST_RUN_KEY, type Store } from '../store/types';
 import { isOpen, snapshotOf } from './issues';
 import { endExpiredPause, isPaused, mentionOf } from './pauses';
+import { pingPrivately } from './pings';
 import { loadRoster, type RosterMember } from './roster';
 
 /** After a run with failures, the next attempt waits at least this long. */
@@ -27,6 +28,10 @@ export interface RunSummary {
   unresolved: number;
   /** People left out because they paused their reminders. */
   paused: number;
+  /** Private pings sent after a group post. */
+  pinged: number;
+  /** Group posts without a ping because the person has no Telegram id (never pressed Start). */
+  noPing: number;
   sent: number;
   /** Eligible reminders that were already sent or claimed. */
   duplicates: number;
@@ -103,7 +108,7 @@ export class ReminderService {
   private async execute(now: Date): Promise<RunSummary> {
     const { store, linear, people, logger, departments } = this.options;
     const today = berlinDate(now);
-    const summary: RunSummary = { date: today, people: 0, noDepartment: 0, unresolved: 0, paused: 0, sent: 0, duplicates: 0, failures: 0 };
+    const summary: RunSummary = { date: today, people: 0, noDepartment: 0, unresolved: 0, paused: 0, pinged: 0, noPing: 0, sent: 0, duplicates: 0, failures: 0 };
     const roster = await loadRoster({ store, linear, people, logger });
     summary.unresolved = roster.unresolved;
     summary.failures += roster.failures;
@@ -159,7 +164,7 @@ export class ReminderService {
       if (!kind) continue;
       regular.add(issue.id);
       try {
-        await this.remind(member, department.topicId, chatId, issue, kind, issue.dueDate, issue.dueDate, summary);
+        await this.remind(member, department, chatId, issue, kind, issue.dueDate, issue.dueDate, summary);
       } catch (error) {
         // One task that cannot be recorded must not stop the person's other reminders.
         logError(logger, error, 'reminder_failed');
@@ -177,7 +182,7 @@ export class ReminderService {
         continue;
       }
       try {
-        const outcome = await this.remind(member, department.topicId, chatId, issue, 'SNOOZE', today, issue.dueDate, summary);
+        const outcome = await this.remind(member, department, chatId, issue, 'SNOOZE', today, issue.dueDate, summary);
         if (outcome !== 'failed') await store.deleteSnooze(person.id, snooze.issueId);
       } catch (error) {
         logError(logger, error, 'snooze_failed');
@@ -188,7 +193,7 @@ export class ReminderService {
 
   private async remind(
     member: RosterMember,
-    topicId: number,
+    department: DepartmentEntry,
     chatId: number,
     issue: LinearIssue,
     kind: ReminderKind,
@@ -218,7 +223,7 @@ export class ReminderService {
       const text = reminderText(kind, snapshot, shownDue, mentionOf(person, entry));
       // Silent for the group; the mention still lands in the assignee's mentions.
       const sent = await api.sendMessage(chatId, text, {
-        message_thread_id: topicId,
+        message_thread_id: department.topicId,
         disable_notification: true,
         reply_markup: reminderKeyboard(issue.id),
       });
@@ -236,6 +241,15 @@ export class ReminderService {
     await store.markReminderSent(claim.id, messageId, this.options.clock()).catch((error: unknown) => {
       logError(logger, error, 'reminder_mark_sent_failed');
     });
+    // Group messages are silent; the person is pinged privately. Whatever happens to the ping, the reminder stands.
+    const ping = await pingPrivately(
+      { api, logger },
+      person,
+      { kind: 'reminder', departmentName: department.name, issue: snapshot },
+      { chatId, topicId: department.topicId, messageId },
+    );
+    if (ping === 'sent') summary.pinged += 1;
+    if (ping === 'no-telegram-id') summary.noPing += 1;
     return 'sent';
   }
 }

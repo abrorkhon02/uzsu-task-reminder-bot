@@ -25,6 +25,7 @@ export const button = {
   gotIt: '👍 Got it',
   tomorrow: '💤 Tomorrow',
   stop: '🔕 Stop for this task',
+  openInGroup: 'Open in group',
 };
 
 /** The bot's profile texts (plain text, set through the Bot API at startup). */
@@ -42,7 +43,7 @@ export function welcome(name: string, email: string, reminderHour: number): stri
   return [
     `Hello, ${escapeHtml(name)}. This chat is now connected to your Linear account (${escapeHtml(email)}).`,
     '',
-    `Every day at ${hour}:00 (Berlin time) a message for each of your Linear tasks that is due in ${DAYS_BEFORE} days, due today, or overdue since yesterday is posted in your department's topic of the group, with a mention of you. Pressing Start is optional; it only lets you use /tasks here.`,
+    `Every day at ${hour}:00 (Berlin time) a message for each of your Linear tasks that is due in ${DAYS_BEFORE} days, due today, or overdue since yesterday is posted in your department's topic of the group, with a mention of you. Group messages are silent, so the bot also pings you here, privately, and only you are notified. The ping has a button that opens the message in the group.`,
     '',
     'Use /tasks to see your open tasks and /help for more.',
   ].join('\n');
@@ -68,7 +69,9 @@ export function help(reminderHour: number, doneStateName: string): string {
     bold('Task reminders'),
     `Every day at ${hour}:00 (Berlin time) this bot posts one message per Linear task that is due in ${DAYS_BEFORE} days, due today, or overdue since yesterday, in your department's topic of the group, and mentions the person the task is assigned to. New tasks are announced there too.`,
     '',
-    'Under each message, for the person the task is assigned to:',
+    'The group messages are silent. To notify only the person concerned, the bot sends them a private message with a button that opens the group message (press Start once to receive these).',
+    '',
+    'Under each message in the group, for the person the task is assigned to:',
     `• ${escapeHtml(button.done)} moves the task to ${bold(escapeHtml(doneStateName))} in Linear and adds a comment.`,
     `• ${escapeHtml(button.gotIt)} only tells the group you saw it; the reminders go on.`,
     `• ${escapeHtml(button.tomorrow)} repeats the reminder tomorrow at ${hour}:00.`,
@@ -143,6 +146,11 @@ export function reminderText(kind: ReminderKind, issue: IssueSnapshot, dueDate: 
     `Team: ${escapeHtml(oneLine(issue.teamName))}`,
     dueDate ? `Due: ${formatDueDate(dueDate)}` : 'No deadline',
   ].join('\n');
+}
+
+/** The private ping that goes with a silent group message about a task. */
+export function pingText(kind: 'reminder' | 'new task', departmentName: string, issue: IssueSnapshot): string {
+  return `\uD83E\uDEBF Honk. You have a ${kind} in ${escapeHtml(oneLine(departmentName))}: ${groupTaskLink(issue)}`;
 }
 
 /** What "Got it" leaves of the message: one line, no buttons. `dueDate` undefined leaves the date out. */

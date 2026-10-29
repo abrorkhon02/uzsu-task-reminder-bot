@@ -149,7 +149,7 @@ describe('a new assignment', () => {
     expect(ops()[0]!.split('\n').at(-1)).toBe('No deadline');
   });
 
-  it('sends no private message at all: only the group is written to', async () => {
+  it('writes to the group, and privately only the ping of a person who has a Telegram id', async () => {
     await link(h, TG.amina);
     await seeded();
     assign({ id: 'new1', identifier: 'OPS-9' });
@@ -157,8 +157,9 @@ describe('a new assignment', () => {
     h.tg.reset();
     await h.app.newTasks.run();
     const sends = h.tg.calls.filter((c) => c.method === 'sendMessage');
-    expect(sends).toHaveLength(2);
-    expect(sends.every((c) => (c.payload.chat_id as number) === GROUP.chatId)).toBe(true);
+    // Amina is linked: her group notice and her ping. Bek never pressed Start: his group notice only.
+    expect(sends.filter((c) => c.payload.chat_id === GROUP.chatId)).toHaveLength(2);
+    expect(sends.filter((c) => (c.payload.chat_id as number) > 0).map((c) => c.payload.chat_id)).toEqual([TG.amina.id]);
   });
 
   it('sends nothing for the same task at the next poll, nor after a restart', async () => {
