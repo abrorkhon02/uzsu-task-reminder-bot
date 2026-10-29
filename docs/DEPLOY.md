@@ -66,6 +66,10 @@ Never set `DEBUG=grammy*` in this environment: grammY's debug output prints upda
 
 `config/people.json` is not in the repository. Create it on the server from `config/people.example.json` with the real executives (name, Telegram username without `@`, Linear email), then `chmod 600 config/people.json`. The bot validates it at boot and refuses to start on any error.
 
+### Departments config (optional)
+
+`config/departments.json` is not in the repository either. Create it from `config/departments.example.json` with the department group's chat id and, per department, a key, a name, an emoji, the topic id and the Linear emails of its members (section 5), then `chmod 600 config/departments.json`. The bot validates it at boot and refuses to start on any error. Without the file the boards and `/board` are off and the bot leaves every group.
+
 ## 2. Release
 
 On the workstation, from the repository, for a tagged commit:
@@ -78,6 +82,7 @@ git rev-parse <tag>^{commit} > /tmp/taskreminderbot-release/.release-commit
 rsync -rlptv --delete \
   --exclude .env \
   --exclude config/people.json \
+  --exclude config/departments.json \
   --exclude node_modules \
   --exclude dist \
   /tmp/taskreminderbot-release/ <host>:/home/taskreminderbot/app
@@ -86,6 +91,7 @@ rsync -rlptv --delete \
 Notes on the `rsync` call:
 
 - `--delete` removes files that left the repository. The excludes protect the server-only files (`.env`, `config/people.json`) and the build output. Write each exclude without a trailing slash.
+- `--delete` would remove `config/departments.json` from the server without the exclude; the same holds for `config/people.json` and `.env`.
 - rsync from macOS keeps the local uid. Fix ownership afterwards:
 
 ```sh
@@ -107,6 +113,8 @@ npx prisma migrate deploy     # applies prisma/migrations; never migrate dev her
 
 Migrations are additive after the first deployment: the init migration is never edited once applied, and each later schema change is its own folder under `prisma/migrations`.
 
+`20261030120000_boards_and_new_tasks` adds the `seen_issues` and `department_boards` tables and the nullable `people.seeded_at` column. It changes no existing row: after `migrate deploy` and the restart, the first poll records the current tasks of every linked person silently (`seeded_at` is empty until then), so nobody receives a message about existing work. Run `npx prisma migrate deploy` before `pm2 restart`.
+
 ## 3. Start and update with PM2
 
 First start:
@@ -126,7 +134,9 @@ pm2 restart uzsu-task-reminder-bot
 
 Run exactly one instance. Two processes polling the same token conflict, and the daily run would be started twice (the stored reminder keys would still stop duplicate messages, but not the doubled Linear traffic).
 
-The bot receives messages, button presses and its own membership changes (`allowed_updates`: `message`, `callback_query`, `my_chat_member`); the last one lets it leave groups and channels it is added to.
+The bot receives messages, button presses and its own membership changes (`allowed_updates`: `message`, `callback_query`, `my_chat_member`); the last one lets it leave groups and channels it is added to, except the department group.
+
+Every 5 minutes, and once at startup, the bot polls Linear: it brings the department boards up to date and sends the new-task messages. Polls never overlap.
 
 A restart loses nothing: reminders sent, links, mutes and the date of the last completed run are in the database. After a restart past the reminder hour, the daily run starts at once when today's run has not completed (catch-up); earlier days are not made up.
 
@@ -140,6 +150,12 @@ Events worth knowing:
 | `reminder_issue_fetch_failed` | Linear could not be read for one person; the run is repeated after 10 minutes. |
 | `reminder_send_failed` | Telegram refused a message; the claim was released and the run is repeated after 10 minutes (a blocked bot, code 403, is not repeated). |
 | `linear_rate_limited` | Linear answered 429 or `RATELIMITED`; the call waited and was repeated once. |
+| `board_poll` | One board refresh finished: `departments`, `issues`, `unassigned`, `outsiders`, `posted`, `edited`, `failures` (counts only). |
+| `board_sync_failed` | One department's board could not be posted or edited; retried at the next poll. |
+| `board_pin_failed` | The board was posted but could not be pinned (the bot lacks "Pin messages"). |
+| `board_message_gone` | A board message was deleted; a new one is posted. |
+| `new_task_poll` | One new-task poll finished: `people`, `seeded`, `announced`, `held` (kept for the quiet hours), `failures`. |
+| `new_task_send_failed` | A new-task message could not be sent; retried at the next poll (a blocked bot, code 403, is not retried). |
 | `left_unknown_chat` | The bot was added to a group or channel and left it. |
 | `done_comment_failed` | A task was moved by Done but the Linear comment failed. |
 
@@ -151,13 +167,15 @@ A few seconds after the restart, still as `taskreminderbot` in `~/app`:
 npm run smoke
 ```
 
-The check is read-only: it asks Telegram, Linear and the database questions and changes nothing. It sends and edits no message, writes no Linear data and runs no SQL other than `SELECT`. It reads `.env` and `config/people.json` as the bot does, prints one `PASS` or `FAIL` line per check and exits non-zero when any check fails. It never prints the bot token, the Linear key or the database URL, error messages included.
+The check is read-only (`getMe` and `getChatMember` on the bot itself are its only Telegram calls): it asks Telegram, Linear and the database questions and changes nothing. It sends and edits no message, writes no Linear data and runs no SQL other than `SELECT`. It reads `.env` and `config/people.json` as the bot does, prints one `PASS` or `FAIL` line per check and exits non-zero when any check fails. It never prints the bot token, the Linear key or the database URL, error messages included.
 
 | Check | Passes when |
 |---|---|
 | `environment` | `BOT_TOKEN`, `DATABASE_URL` and `LINEAR_API_KEY` are set and well-formed; a failure names the variables, never values |
 | `people config` | `config/people.json` is present and valid |
+| `departments config` | `config/departments.json` is valid, or absent (the detail then says the boards are off) |
 | `telegram getMe` | Telegram accepts the token |
+| `department group membership` | with departments configured: the bot is an administrator (or the owner) of the group with the right to pin messages; without the right to delete messages the check passes and the detail says `/board` commands will stay in the topic |
 | `linear viewer` | Linear accepts the API key |
 | `done state in Linear` | a state named `DONE_STATE_NAME` exists in at least one team; the detail names the teams without it, where the Done button refuses |
 | `database reachable` | `SELECT 1` answers |
@@ -186,10 +204,23 @@ gunzip -c ~/backups/uzsu_task_reminder-YYYY-MM-DD.sql.gz | psql --dbname=uzsu_ta
 ### Telegram bot
 
 1. In BotFather, create the bot (`/newbot`) and copy the token into `.env`.
-2. Turn off group use: `/setjoingroups`, choose the bot, `Disable`. The bot also leaves any group or channel it is added to, but this stops the add at the source.
+2. Group use. Without `config/departments.json`, turn it off: `/setjoingroups`, choose the bot, `Disable`; the bot also leaves any group or channel it is added to, but this stops the add at the source. With the department boards, `/setjoingroups` must stay `Enable`d: the bot has to be added to the department group. It still leaves every other group or channel.
 3. Each executive opens a private chat with the bot and presses Start. The bot cannot message anyone who has not started it.
 
 Being in `config/people.json` is the only authorisation: a Telegram user whose username matches an entry can link to it on `/start`. Link an entry soon after adding it, because a username can change hands.
+
+### Department group
+
+Only needed for the boards and `/board`.
+
+1. Create a Telegram group, turn on Topics, and create one topic per department. Add the executives who should read the boards.
+2. Add the bot to the group and make it an administrator with **Pin messages** and **Delete messages**. Pin messages is required (the boards are pinned; without it the boards still post, `board_pin_failed` is logged and `npm run smoke` fails). Delete messages lets the bot remove `/board` commands; without it they stay in the topic.
+3. Find the ids and write them into `config/departments.json`: the group's chat id (a negative number, `-100` followed by the number in a `https://t.me/c/<number>/...` link) and each topic's id. Copy a message link from inside a topic: the topic id is the `<topic>` in `https://t.me/c/<number>/<topic>/<message>`, or the `thread` parameter of the link. The General topic has id 1.
+4. Restart the bot (or deploy with the file in place) and run `npm run smoke`. Within a minute of the first poll each topic shows its board.
+
+The bot treats a person as a department member by assignee email, so `members` must match the Linear account emails. Pinning posts a service message "pinned a message" in the topic; Telegram offers no way to avoid it.
+
+Removing `config/departments.json` and restarting makes the bot leave the group at the next message there.
 
 ### Linear API key
 
@@ -231,6 +262,10 @@ WHERE issue_id = '<Linear issue id>'
 DELETE FROM sent_reminders WHERE issue_id = '<Linear issue id>' AND kind = 'DUE' AND due_date = '2026-10-28';
 DELETE FROM bot_state WHERE key = 'last_completed_run';
 ```
+
+**Move or recreate a board.** Delete the board message in the topic; the next poll (within 5 minutes) posts and pins a new one. To force a repost to another topic, change `topicId` in `config/departments.json` and restart.
+
+**Add or move a department member.** Edit `members` in `config/departments.json` and restart. A member may be in only one department.
 
 **Change the reminder hour.** Set `REMINDER_HOUR` in `.env` and restart.
 

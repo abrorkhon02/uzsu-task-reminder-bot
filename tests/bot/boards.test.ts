@@ -1,0 +1,411 @@
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { visibleLength } from '../../src/text';
+import {
+  createHarness,
+  DEPARTMENTS_CONFIG,
+  GROUP,
+  LINEAR_IDS,
+  link,
+  makeIssue,
+  STATES,
+  testPrisma,
+  TG,
+  usingPrisma,
+  type Harness,
+} from '../helpers/harness';
+import { botMembership, groupText, plainText } from '../helpers/telegram';
+
+const todo = STATES.todo;
+const progress = STATES.progress;
+const review = STATES.review;
+
+let h: Harness;
+beforeEach(async () => {
+  h = await createHarness({ departments: DEPARTMENTS_CONFIG });
+  await link(h, TG.amina);
+  await link(h, TG.bek);
+  h.tg.reset();
+});
+afterAll(async () => {
+  if (usingPrisma()) await testPrisma().$disconnect();
+});
+
+function put(spec: Parameters<typeof makeIssue>[0], to: string = LINEAR_IDS.amina): void {
+  h.linear.setIssue(makeIssue({ assigneeId: to, ...spec }));
+}
+
+function advance(ms: number): void {
+  h.now.value = new Date(h.now.value.getTime() + ms);
+}
+
+/** Messages the bot posted in the group, with the topic they went to. */
+function posts() {
+  return h.tg.callsOf('sendMessage').filter((c) => c.payload.chat_id === GROUP.chatId);
+}
+
+function edits() {
+  return h.tg.callsOf('editMessageText').filter((c) => c.payload.chat_id === GROUP.chatId);
+}
+
+function boardOf(topic: number): string {
+  const post = posts().find((c) => c.payload.message_thread_id === topic)!;
+  return plainText(String(h.tg.message(GROUP.chatId, post.messageId!).html));
+}
+
+describe('the first board', () => {
+  beforeEach(() => {
+    put({ id: 'i1', identifier: 'OPS-1', title: 'Book the hall', dueDate: '2026-10-31', state: todo });
+    put({ id: 'i2', identifier: 'OPS-2', title: 'Print flyers', dueDate: '2026-10-28', state: progress }, LINEAR_IDS.bek);
+    put({ id: 'i3', identifier: 'OPS-3', title: 'Pay the invoice', state: review });
+    put({ id: 'i4', identifier: 'FIN-1', title: 'Close the books', dueDate: '2026-10-27', state: progress }, LINEAR_IDS.dilnoza);
+  });
+
+  it('is posted silently into each department\'s topic and pinned silently', async () => {
+    await h.app.poll();
+
+    expect(posts().map((c) => [c.payload.message_thread_id, c.payload.disable_notification])).toEqual([
+      [GROUP.opsTopic, true],
+      [GROUP.financeTopic, true],
+    ]);
+    const pins = h.tg.callsOf('pinChatMessage');
+    expect(pins.map((c) => [c.payload.chat_id, c.payload.message_id, c.payload.disable_notification])).toEqual(
+      posts().map((c) => [GROUP.chatId, c.messageId, true]),
+    );
+  });
+
+  it('shows three sections with counts, lines with assignee and due date, and the Berlin time', async () => {
+    await h.app.poll();
+
+    expect(boardOf(GROUP.opsTopic)).toBe(
+      [
+        '📋 🛠 Operations: open tasks',
+        '',
+        'To do (1)',
+        '• OPS-1 Book the hall · Amina · Sat 31 Oct',
+        '',
+        'In progress (1)',
+        '• OPS-2 Print flyers · Bekzod · Wed 28 Oct',
+        '',
+        'In review (1)',
+        '• OPS-3 Pay the invoice · Amina · no deadline',
+        '',
+        'Updated 09:00 Berlin time',
+      ].join('\n'),
+    );
+    // Dilnoza's task is on the Finance board only, marked overdue; the empty sections say so.
+    expect(boardOf(GROUP.financeTopic)).toBe(
+      [
+        '📋 💶 Finance: open tasks',
+        '',
+        'To do (0)',
+        'Nothing here.',
+        '',
+        'In progress (1)',
+        '• FIN-1 Close the books · Dilnoza · Tue 27 Oct (overdue)',
+        '',
+        'In review (0)',
+        'Nothing here.',
+        '',
+        'Updated 09:00 Berlin time',
+      ].join('\n'),
+    );
+  });
+
+  it('links each line to its issue', async () => {
+    await h.app.poll();
+    const post = posts().find((c) => c.payload.message_thread_id === GROUP.opsTopic)!;
+    expect(h.tg.message(GROUP.chatId, post.messageId!).html).toContain(
+      '<a href="https://linear.app/example/issue/OPS-1">OPS-1 Book the hall</a>',
+    );
+  });
+
+  it('stores the message so that a restart edits it instead of posting again', async () => {
+    await h.app.poll();
+    const post = posts().find((c) => c.payload.message_thread_id === GROUP.opsTopic)!;
+    expect(await h.store.getBoard('ops')).toMatchObject({ chatId: GROUP.chatId, topicId: GROUP.opsTopic, messageId: post.messageId });
+
+    const restarted = await createHarness({ store: h.store, linear: h.linear, departments: DEPARTMENTS_CONFIG, now: h.now.value });
+    await restarted.app.poll();
+    expect(restarted.tg.callsOf('sendMessage').filter((c) => c.payload.chat_id === GROUP.chatId)).toEqual([]);
+    expect(restarted.tg.callsOf('editMessageText')).toEqual([]);
+  });
+
+  it('still stands when pinning is refused', async () => {
+    h.tg.failNext('pinChatMessage', 400, 'Bad Request: not enough rights to pin a message');
+    await h.app.poll();
+    expect(posts()).toHaveLength(2);
+    expect(await h.store.getBoard('ops')).not.toBeNull();
+    expect(h.logs.join('')).toContain('board_pin_failed');
+    advance(5 * 60 * 1000);
+    await h.app.poll();
+    expect(posts()).toHaveLength(2);
+  });
+});
+
+describe('keeping a board current', () => {
+  beforeEach(async () => {
+    put({ id: 'i1', identifier: 'OPS-1', title: 'Book the hall', dueDate: '2026-10-31', state: todo });
+    await h.app.poll();
+    h.tg.reset();
+  });
+
+  it('does not touch the message when nothing changed, however much time passed', async () => {
+    advance(5 * 60 * 1000);
+    await h.app.poll();
+    advance(60 * 60 * 1000);
+    await h.app.poll();
+    expect(h.tg.calls.filter((c) => c.payload.chat_id === GROUP.chatId)).toEqual([]);
+    expect(h.tg.notModified).toEqual([]);
+  });
+
+  it('edits the same message when a task changes state, and only that department\'s', async () => {
+    const before = await h.store.getBoard('ops');
+    put({ id: 'i1', identifier: 'OPS-1', title: 'Book the hall', dueDate: '2026-10-31', state: progress });
+    advance(5 * 60 * 1000);
+    await h.app.poll();
+
+    expect(edits()).toHaveLength(1);
+    expect(edits()[0]!.payload.message_id).toBe(before!.messageId);
+    expect(posts()).toEqual([]);
+    const text = plainText(String(edits()[0]!.payload.text));
+    expect(text).toContain('To do (0)');
+    expect(text).toContain('In progress (1)\n• OPS-1 Book the hall · Amina · Sat 31 Oct');
+    expect(text).toContain('Updated 09:05 Berlin time');
+    expect((await h.store.getBoard('ops'))!.contentHash).not.toBe(before!.contentHash);
+    // The next poll with the same data does nothing again.
+    advance(5 * 60 * 1000);
+    await h.app.poll();
+    expect(edits()).toHaveLength(1);
+  });
+
+  it('posts a new board, pins it and stores it when the old message was deleted', async () => {
+    const before = (await h.store.getBoard('ops'))!;
+    h.tg.markGone(GROUP.chatId, before.messageId);
+    put({ id: 'i2', identifier: 'OPS-2', title: 'Another', state: todo });
+
+    advance(5 * 60 * 1000);
+    await h.app.poll();
+
+    expect(posts()).toHaveLength(1);
+    expect(posts()[0]!.payload.message_thread_id).toBe(GROUP.opsTopic);
+    expect(posts()[0]!.payload.disable_notification).toBe(true);
+    const pinned = h.tg.callsOf('pinChatMessage');
+    expect(pinned.map((c) => c.payload.message_id)).toEqual([posts()[0]!.messageId]);
+    const after = (await h.store.getBoard('ops'))!;
+    expect(after.messageId).toBe(posts()[0]!.messageId);
+    expect(after.messageId).not.toBe(before.messageId);
+
+    advance(5 * 60 * 1000);
+    await h.app.poll();
+    expect(posts()).toHaveLength(1);
+  });
+
+  it('leaves the board alone and tries again later when Telegram fails for another reason', async () => {
+    put({ id: 'i2', identifier: 'OPS-2', title: 'Another', state: todo });
+    h.tg.failNext('editMessageText', 500, 'Internal Server Error');
+    advance(5 * 60 * 1000);
+    await h.app.poll();
+    expect(posts()).toEqual([]);
+    expect(h.logs.join('')).toContain('board_sync_failed');
+
+    advance(5 * 60 * 1000);
+    await h.app.poll();
+    expect(edits()).toHaveLength(1);
+  });
+
+  it('keeps the boards as they are when Linear cannot be read', async () => {
+    h.linear.failNext('listOpenIssues');
+    advance(5 * 60 * 1000);
+    await h.app.poll();
+    expect(h.tg.calls.filter((c) => c.payload.chat_id === GROUP.chatId)).toEqual([]);
+    expect(h.logs.join('')).toContain('board_poll_failed');
+  });
+
+  it('posts again when the board was stored for another topic', async () => {
+    await h.store.saveBoard({ departmentKey: 'ops', chatId: GROUP.chatId, topicId: 99, messageId: 5, contentHash: 'x' }, h.now.value);
+    await h.app.poll();
+    expect(posts().map((c) => c.payload.message_thread_id)).toEqual([GROUP.opsTopic]);
+    expect(edits()).toEqual([]);
+  });
+});
+
+describe('what a board contains', () => {
+  it('leaves out closed tasks, tasks in other states, and tasks of people in no department', async () => {
+    put({ id: 'ok', identifier: 'OPS-1', title: 'Counted', state: todo });
+    put({ id: 'done', identifier: 'OPS-2', title: 'Finished', state: STATES.done });
+    put({ id: 'canceled', identifier: 'OPS-3', title: 'Dropped', state: STATES.canceled });
+    put({ id: 'backlog', identifier: 'OPS-4', title: 'Parked', state: { id: 'st-b', name: 'Backlog', type: 'backlog' } });
+    put({ id: 'outsider', identifier: 'OPS-5', title: 'Not ours', state: todo }, 'lu-outsider');
+    h.linear.setIssue(makeIssue({ id: 'nobody', identifier: 'OPS-6', title: 'Unowned', state: todo, assigneeId: null }));
+
+    await h.app.poll();
+
+    const text = boardOf(GROUP.opsTopic);
+    expect(text).toContain('To do (1)\n• OPS-1 Counted');
+    for (const hidden of ['Finished', 'Dropped', 'Parked', 'Not ours', 'Unowned']) {
+      expect(text).not.toContain(hidden);
+      expect(boardOf(GROUP.financeTopic)).not.toContain(hidden);
+    }
+  });
+
+  it('logs only counts for the tasks it ignored', async () => {
+    put({ id: 'outsider', identifier: 'OPS-5', title: 'Not ours', state: todo }, 'lu-outsider');
+    h.linear.setIssue(makeIssue({ id: 'nobody', identifier: 'OPS-6', title: 'Unowned', state: todo, assigneeId: null }));
+    await h.app.poll();
+    const line = h.logs.find((l) => l.includes('board_poll'))!;
+    expect(JSON.parse(line)).toMatchObject({ event: 'board_poll', issues: 2, unassigned: 1, outsiders: 1 });
+    expect(h.logs.join('')).not.toContain('olga@example.org');
+    expect(h.logs.join('')).not.toContain('Not ours');
+  });
+
+  it('matches the done state by name ignoring case, and uses the configured name', async () => {
+    const custom = await createHarness({ departments: DEPARTMENTS_CONFIG, doneStateName: 'ready for qa' });
+    custom.linear.setIssue(makeIssue({ id: 'q', identifier: 'OPS-1', title: 'QA', assigneeId: LINEAR_IDS.amina, state: { id: 's', name: 'Ready for QA', type: 'started' } }));
+    custom.linear.setIssue(makeIssue({ id: 'r', identifier: 'OPS-2', title: 'Review', assigneeId: LINEAR_IDS.amina, state: review }));
+    await custom.app.poll();
+    const text = plainText(String(custom.tg.callsOf('sendMessage')[0]!.payload.text));
+    expect(text).toContain('In progress (1)\n• OPS-2 Review');
+    expect(text).toContain('In review (1)\n• OPS-1 QA');
+  });
+
+  it('sorts by due date with tasks without one last, and marks overdue ones', async () => {
+    put({ id: 'a', identifier: 'OPS-10', title: 'No date', state: todo });
+    put({ id: 'b', identifier: 'OPS-3', title: 'Later', dueDate: '2026-11-20', state: todo });
+    put({ id: 'c', identifier: 'OPS-7', title: 'Overdue', dueDate: '2026-10-20', state: todo });
+    put({ id: 'd', identifier: 'OPS-2', title: 'Today', dueDate: '2026-10-28', state: todo });
+    await h.app.poll();
+    expect(boardOf(GROUP.opsTopic).split('\n').slice(3, 7)).toEqual([
+      '• OPS-7 Overdue · Amina · Tue 20 Oct (overdue)',
+      '• OPS-2 Today · Amina · Wed 28 Oct',
+      '• OPS-3 Later · Amina · Fri 20 Nov',
+      '• OPS-10 No date · Amina · no deadline',
+    ]);
+  });
+
+  it('shows at most 12 lines per section and says how many more', async () => {
+    for (let n = 1; n <= 14; n += 1) {
+      put({ id: `t${n}`, identifier: `OPS-${n}`, title: `Task ${n}`, dueDate: `2026-11-${String(n).padStart(2, '0')}`, state: todo });
+    }
+    await h.app.poll();
+    const lines = boardOf(GROUP.opsTopic).split('\n');
+    expect(lines).toContain('To do (14)');
+    const start = lines.indexOf('To do (14)');
+    expect(lines.slice(start + 1, start + 13).every((l) => l.startsWith('• OPS-'))).toBe(true);
+    expect(lines[start + 13]).toBe('and 2 more');
+    expect(lines.filter((l) => l.startsWith('• OPS-'))).toHaveLength(12);
+  });
+
+  it('shortens long titles to about 60 characters', async () => {
+    put({ id: 'long', identifier: 'OPS-1', title: `${'word '.repeat(40)}end`, state: todo });
+    await h.app.poll();
+    const line = boardOf(GROUP.opsTopic).split('\n').find((l) => l.startsWith('• OPS-1'))!;
+    expect(line.split(' · ')[0]!.length).toBeLessThanOrEqual(2 + 'OPS-1 '.length + 60);
+    expect(line).toContain('…');
+  });
+
+  it('keeps a full board within Telegram\'s message limit by showing fewer lines', async () => {
+    for (let n = 1; n <= 40; n += 1) {
+      const state = n % 3 === 0 ? review : n % 3 === 1 ? todo : progress;
+      put({ id: `t${n}`, identifier: `OPS-${n}`, title: 'x'.repeat(300), dueDate: '2026-11-01', state });
+    }
+    await h.app.poll();
+    const post = posts().find((c) => c.payload.message_thread_id === GROUP.opsTopic)!;
+    const html = h.tg.message(GROUP.chatId, post.messageId!).html;
+    expect(visibleLength(html)).toBeLessThanOrEqual(4096);
+    expect(html).toContain('To do (14)');
+    expect(html).toMatch(/and \d+ more/);
+  });
+});
+
+describe('the department group', () => {
+  it('stays in the configured group and leaves every other one', async () => {
+    await h.send(botMembership({ id: GROUP.chatId, type: 'supergroup' }, 'administrator', TG.amina));
+    expect(h.tg.callsOf('leaveChat')).toEqual([]);
+
+    await h.send(botMembership({ id: -1001000000099, type: 'supergroup' }, 'member', TG.amina));
+    await h.send(botMembership({ id: -1001000000055, type: 'channel' }, 'administrator', TG.amina));
+    expect(h.tg.callsOf('leaveChat').map((c) => c.payload.chat_id)).toEqual([-1001000000099, -1001000000055]);
+  });
+
+  it('ignores everything said in the group except /board', async () => {
+    await h.send(groupText(TG.amina, GROUP.chatId, 'hello everyone', GROUP.opsTopic));
+    await h.send(groupText(TG.amina, GROUP.chatId, '/tasks', GROUP.opsTopic));
+    await h.send(groupText(TG.amina, GROUP.chatId, '/start', GROUP.opsTopic));
+    await h.send(groupText(TG.stranger, GROUP.chatId, '/help'));
+    expect(h.tg.calls).toEqual([]);
+    expect(h.linear.callsOf('listAssignedOpenIssues')).toEqual([]);
+  });
+
+  it('leaves a group when no departments are configured', async () => {
+    const plain = await createHarness();
+    await plain.send(botMembership({ id: GROUP.chatId, type: 'supergroup' }, 'member', TG.amina));
+    expect(plain.tg.callsOf('leaveChat')).toHaveLength(1);
+    await plain.app.poll();
+    expect(plain.tg.callsOf('sendMessage').filter((c) => c.payload.chat_id === GROUP.chatId)).toEqual([]);
+  });
+});
+
+describe('/board', () => {
+  beforeEach(async () => {
+    put({ id: 'i1', identifier: 'OPS-1', title: 'Book the hall', state: todo });
+    await h.app.poll();
+    h.tg.reset();
+    h.linear.calls.length = 0;
+  });
+
+  it('refreshes the board of that topic at once when an executive sends it, and removes the command', async () => {
+    put({ id: 'i1', identifier: 'OPS-1', title: 'Book the hall', state: progress });
+    const update = groupText(TG.amina, GROUP.chatId, '/board', GROUP.opsTopic);
+
+    await h.send(update);
+
+    expect(edits()).toHaveLength(1);
+    expect(plainText(String(edits()[0]!.payload.text))).toContain('In progress (1)');
+    expect(h.tg.callsOf('deleteMessage').map((c) => [c.payload.chat_id, c.payload.message_id])).toEqual([
+      [GROUP.chatId, update.message!.message_id],
+    ]);
+  });
+
+  it('works for an executive in people.json who has not pressed /start', async () => {
+    put({ id: 'f1', identifier: 'FIN-1', title: 'Close the books', state: progress }, LINEAR_IDS.dilnoza);
+    await h.send(groupText(TG.dilnoza, GROUP.chatId, '/board', GROUP.financeTopic));
+    expect(h.tg.callsOf('editMessageText').map((c) => c.payload.message_id)).toEqual([
+      (await h.store.getBoard('finance'))!.messageId,
+    ]);
+  });
+
+  it('refreshes only the department of its topic', async () => {
+    put({ id: 'i1', identifier: 'OPS-1', title: 'Book the hall', state: progress });
+    put({ id: 'f1', identifier: 'FIN-1', title: 'Close the books', state: progress }, LINEAR_IDS.dilnoza);
+    await h.send(groupText(TG.amina, GROUP.chatId, '/board', GROUP.opsTopic));
+    expect(edits().map((c) => c.payload.message_id)).toEqual([(await h.store.getBoard('ops'))!.messageId]);
+  });
+
+  it('does nothing when nothing changed, apart from removing the command', async () => {
+    await h.send(groupText(TG.amina, GROUP.chatId, '/board', GROUP.opsTopic));
+    expect(edits()).toEqual([]);
+    expect(posts()).toEqual([]);
+    expect(h.tg.callsOf('deleteMessage')).toHaveLength(1);
+  });
+
+  it('is ignored silently from anyone who is not in people.json', async () => {
+    put({ id: 'i1', identifier: 'OPS-1', title: 'Book the hall', state: progress });
+    await h.send(groupText(TG.stranger, GROUP.chatId, '/board', GROUP.opsTopic));
+    await h.send(groupText(TG.noUsername, GROUP.chatId, '/board', GROUP.opsTopic));
+    expect(h.tg.calls).toEqual([]);
+    expect(h.linear.calls).toEqual([]);
+  });
+
+  it('is ignored outside a department topic', async () => {
+    await h.send(groupText(TG.amina, GROUP.chatId, '/board'));
+    await h.send(groupText(TG.amina, GROUP.chatId, '/board', 4711));
+    expect(h.tg.calls).toEqual([]);
+  });
+
+  it('still refreshes when the command cannot be deleted', async () => {
+    put({ id: 'i1', identifier: 'OPS-1', title: 'Book the hall', state: progress });
+    h.tg.failNext('deleteMessage', 400, 'Bad Request: message can\'t be deleted');
+    await h.send(groupText(TG.amina, GROUP.chatId, '/board', GROUP.opsTopic));
+    expect(edits()).toHaveLength(1);
+  });
+});

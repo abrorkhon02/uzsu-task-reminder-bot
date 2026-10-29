@@ -133,6 +133,15 @@ export function stoppedText(issue: Pick<IssueSnapshot, 'identifier' | 'title' | 
   return [`🔕 ${bold('Reminders are off for this task.')}`, taskLink(issue)].join('\n');
 }
 
+export function newTaskText(issue: IssueSnapshot, dueDate: IsoDate | null): string {
+  return [
+    `\uD83E\uDEBF Honk. ${bold('New task for you:')}`,
+    taskLink(issue),
+    `Team: ${escapeHtml(oneLine(issue.teamName))}`,
+    dueDate ? `Due: ${formatDueDate(dueDate)}` : 'No deadline',
+  ].join('\n');
+}
+
 export const doneComment = (name: string) => `Marked done from Telegram by ${name}.`;
 
 export const toast = {
@@ -147,3 +156,53 @@ export const toast = {
   noDoneState: (teamName: string, stateName: string) =>
     truncate(`The team ${oneLine(teamName)} has no state named ${stateName}. Nothing was changed.`, TOAST_MAX),
 };
+
+// Department boards.
+
+export const board = {
+  todo: 'To do',
+  inProgress: 'In progress',
+  inReview: 'In review',
+  nothing: 'Nothing here.',
+};
+
+/** Longest title on a board line. */
+const BOARD_TITLE = 60;
+
+export interface BoardLine extends Pick<IssueSnapshot, 'identifier' | 'title' | 'url'> {
+  /** First name of the assignee. */
+  assignee: string;
+  dueDate: IsoDate | null;
+}
+
+export interface BoardSection {
+  heading: string;
+  /** The lines shown, at most the cap. */
+  lines: BoardLine[];
+  /** All tasks in the section. */
+  total: number;
+}
+
+function boardLine(line: BoardLine, today: IsoDate): string {
+  const due = line.dueDate ? `${formatDueDate(line.dueDate)}${line.dueDate < today ? ' (overdue)' : ''}` : 'no deadline';
+  const label = `${line.identifier} ${truncate(oneLine(line.title), BOARD_TITLE)}`;
+  return `\u2022 ${link(line.url, label)} \u00B7 ${escapeHtml(line.assignee)} \u00B7 ${due}`;
+}
+
+/** The board without its footer: the part whose change makes the message worth editing. */
+export function boardBody(department: { emoji: string; name: string }, sections: readonly BoardSection[], today: IsoDate): string {
+  const blocks = sections.map((section) => {
+    const rows =
+      section.lines.length === 0
+        ? [board.nothing]
+        : [
+            ...section.lines.map((line) => boardLine(line, today)),
+            ...(section.total > section.lines.length ? [`and ${section.total - section.lines.length} more`] : []),
+          ];
+    return [bold(`${escapeHtml(section.heading)} (${section.total})`), ...rows].join('\n');
+  });
+  const title = bold(`\uD83D\uDCCB ${escapeHtml(department.emoji)} ${escapeHtml(department.name)}: open tasks`);
+  return [title, ...blocks].join('\n\n');
+}
+
+export const boardFooter = (time: string) => `Updated ${time} Berlin time`;

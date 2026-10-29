@@ -5,7 +5,7 @@ import * as copy from '../copy';
 import { berlinDate, type Clock } from '../domain/dates';
 import type { LinearClient, LinearIssue } from '../linear/types';
 import { logError, type Logger } from '../logger';
-import { isOpen } from '../services/issues';
+import { isOpen, orderTasks } from '../services/issues';
 import { PersonConflictError, type Store } from '../store/types';
 import { identify, type BotContext } from './context';
 
@@ -17,16 +17,6 @@ export interface PrivateOptions {
   clock: Clock;
   doneStateName: string;
   reminderHour: number;
-}
-
-/** Open tasks in the order /tasks shows them: soonest deadline first, tasks without one last. */
-export function orderTasks(issues: readonly LinearIssue[]): LinearIssue[] {
-  return [...issues].sort((a, b) => {
-    if (a.dueDate && b.dueDate && a.dueDate !== b.dueDate) return a.dueDate < b.dueDate ? -1 : 1;
-    if (a.dueDate && !b.dueDate) return -1;
-    if (!a.dueDate && b.dueDate) return 1;
-    return a.identifier.localeCompare(b.identifier, 'en', { numeric: true });
-  });
 }
 
 /** /start, /tasks, /help and everything else typed in a private chat. */

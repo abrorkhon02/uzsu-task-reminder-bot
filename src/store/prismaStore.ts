@@ -1,6 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma, type PrismaClient } from '@prisma/client';
-import type { MuteReason, NewPerson, NewReminder, PersonRecord, ReminderRecord } from '../domain/types';
+import type {
+  BoardRecord,
+  IssueSnapshot,
+  MuteReason,
+  NewPerson,
+  NewReminder,
+  PersonRecord,
+  ReminderRecord,
+} from '../domain/types';
 import { PersonConflictError, type Store } from './types';
 
 type PersonRow = Prisma.PersonGetPayload<object>;
@@ -13,6 +21,7 @@ function toPerson(row: PersonRow): PersonRecord {
     telegramId: Number(row.telegramId),
     linearUserId: row.linearUserId,
     linkedAt: row.linkedAt,
+    seededAt: row.seededAt,
   };
 }
 
@@ -120,6 +129,96 @@ export class PrismaStore implements Store {
       where: { personId_issueId: { personId, issueId } },
       create: { id: randomUUID(), personId, issueId, reason },
       update: {},
+    });
+  }
+
+  async findSnapshot(personId: string, issueId: string): Promise<IssueSnapshot | null> {
+    const reminder = await this.findLatestReminder(personId, issueId);
+    if (reminder) {
+      return {
+        issueId,
+        identifier: reminder.identifier,
+        title: reminder.title,
+        url: reminder.url,
+        teamName: reminder.teamName,
+      };
+    }
+    const seen = await this.prisma.seenIssue.findUnique({ where: { personId_issueId: { personId, issueId } } });
+    if (!seen?.identifier || seen.title === null || !seen.url || !seen.teamName) return null;
+    return { issueId, identifier: seen.identifier, title: seen.title, url: seen.url, teamName: seen.teamName };
+  }
+
+  async seedSeen(personId: string, issueIds: readonly string[], at: Date): Promise<void> {
+    await this.prisma.$transaction([
+      this.prisma.seenIssue.createMany({
+        data: issueIds.map((issueId) => ({ personId, issueId })),
+        skipDuplicates: true,
+      }),
+      this.prisma.person.update({ where: { id: personId }, data: { seededAt: at } }),
+    ]);
+  }
+
+  async seenIssueIds(personId: string): Promise<Set<string>> {
+    const rows = await this.prisma.seenIssue.findMany({ where: { personId }, select: { issueId: true } });
+    return new Set(rows.map((row) => row.issueId));
+  }
+
+  async markSeen(personId: string, issueId: string): Promise<void> {
+    await this.prisma.seenIssue.createMany({ data: [{ personId, issueId }], skipDuplicates: true });
+  }
+
+  async claimSeen(personId: string, snapshot: IssueSnapshot): Promise<boolean> {
+    try {
+      await this.prisma.seenIssue.create({
+        data: {
+          personId,
+          issueId: snapshot.issueId,
+          identifier: snapshot.identifier,
+          title: snapshot.title,
+          url: snapshot.url,
+          teamName: snapshot.teamName,
+        },
+      });
+      return true;
+    } catch (error) {
+      if (isUniqueViolation(error)) return false;
+      throw error;
+    }
+  }
+
+  async releaseSeen(personId: string, issueId: string): Promise<void> {
+    await this.prisma.seenIssue.deleteMany({ where: { personId, issueId } });
+  }
+
+  async pruneSeen(personId: string, keepIssueIds: readonly string[]): Promise<void> {
+    await this.prisma.seenIssue.deleteMany({ where: { personId, issueId: { notIn: [...keepIssueIds] } } });
+  }
+
+  async getBoard(departmentKey: string): Promise<BoardRecord | null> {
+    const row = await this.prisma.departmentBoard.findUnique({ where: { departmentKey } });
+    return row
+      ? {
+          departmentKey: row.departmentKey,
+          chatId: Number(row.chatId),
+          topicId: row.topicId,
+          messageId: row.messageId,
+          contentHash: row.contentHash,
+        }
+      : null;
+  }
+
+  async saveBoard(record: BoardRecord, at: Date): Promise<void> {
+    const data = {
+      chatId: BigInt(record.chatId),
+      topicId: record.topicId,
+      messageId: record.messageId,
+      contentHash: record.contentHash,
+      updatedAt: at,
+    };
+    await this.prisma.departmentBoard.upsert({
+      where: { departmentKey: record.departmentKey },
+      create: { departmentKey: record.departmentKey, ...data },
+      update: data,
     });
   }
 

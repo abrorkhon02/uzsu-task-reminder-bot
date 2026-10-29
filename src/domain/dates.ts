@@ -29,6 +29,11 @@ export function berlinDate(instant: Date): IsoDate {
   return dateFormatter.format(instant);
 }
 
+/** Berlin wall-clock time of an instant, HH:MM. */
+export function berlinTime(instant: Date): string {
+  return timeFormatter.format(instant);
+}
+
 /** Minutes since Berlin midnight at an instant. */
 export function berlinMinutesOfDay(instant: Date): number {
   const parts = timeFormatter.formatToParts(instant);
@@ -107,4 +112,14 @@ export function formatDueDate(date: IsoDate): string {
 export function isRunDue(now: Date, reminderHour: number, lastCompleted: IsoDate | null): boolean {
   if (berlinMinutesOfDay(now) < reminderHour * 60) return false;
   return lastCompleted === null || lastCompleted < berlinDate(now);
+}
+
+/** New-task messages are held from 22:00 until 08:00 Berlin time. */
+export const QUIET_FROM_HOUR = 22;
+export const QUIET_UNTIL_HOUR = 8;
+
+/** Whether the Berlin clock is inside the quiet hours at an instant. */
+export function isQuietHour(instant: Date): boolean {
+  const minutes = berlinMinutesOfDay(instant);
+  return minutes >= QUIET_FROM_HOUR * 60 || minutes < QUIET_UNTIL_HOUR * 60;
 }

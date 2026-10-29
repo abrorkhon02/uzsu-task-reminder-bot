@@ -1,16 +1,19 @@
 import { Bot, type BotConfig, type Transformer } from 'grammy';
 import type { UserFromGetMe } from 'grammy/types';
-import type { PeopleDirectory } from './config';
+import type { DepartmentsConfig, PeopleDirectory } from './config';
 import { toast } from './copy';
 import { systemClock, type Clock } from './domain/dates';
 import type { LinearClient } from './linear/types';
 import { logError, type Logger } from './logger';
 import { actionsComposer } from './bot/actions';
 import type { BotContext } from './bot/context';
+import { boardCommand } from './bot/boardCommand';
 import { groupGuard } from './bot/groupGuard';
 import { privateComposer } from './bot/private';
 import { syncCommands, syncDescriptions } from './bot/profile';
 import { MAX_RETRY_ATTEMPTS, MAX_RETRY_DELAY_SECONDS, rateLimitRetry } from './bot/rateLimitRetry';
+import { BoardService } from './services/boards';
+import { NewTaskService } from './services/newTasks';
 import { ReminderService } from './services/reminders';
 import type { Store } from './store/types';
 import { realSleep, type Sleep } from './text';
@@ -23,6 +26,8 @@ export interface AppOptions {
   logger: Logger;
   doneStateName: string;
   reminderHour: number;
+  /** The department group and its topics; without it the bot works in private chats only. */
+  departments?: DepartmentsConfig | null;
   clock?: Clock;
   /** Set in tests so the bot never calls getMe. */
   botInfo?: UserFromGetMe;
@@ -38,6 +43,11 @@ export interface AppOptions {
 export interface App {
   bot: Bot<BotContext>;
   reminders: ReminderService;
+  /** Null when config/departments.json is absent. */
+  boards: BoardService | null;
+  newTasks: NewTaskService;
+  /** One poll: the department boards, then the new-task messages. Joins a queue, so polls never overlap. */
+  poll: () => Promise<void>;
   /** Sets the command menu where it differs from copy.ts. */
   syncCommands: () => Promise<boolean>;
   /** Sets the short description and description where they differ from copy.ts. */
@@ -88,7 +98,29 @@ export function createApp(options: AppOptions): App {
     logger: options.logger,
     doneStateName: options.doneStateName,
   };
-  bot.use(groupGuard(options.logger));
+  const boards = options.departments
+    ? new BoardService({
+        store: options.store,
+        linear: options.linear,
+        api: bot.api,
+        config: options.departments,
+        doneStateName: options.doneStateName,
+        logger: options.logger,
+        clock,
+      })
+    : null;
+  bot.use(groupGuard(options.logger, options.departments?.chatId));
+  if (boards && options.departments) {
+    bot.use(
+      boardCommand({
+        config: options.departments,
+        boards,
+        store: options.store,
+        people: options.people,
+        logger: options.logger,
+      }),
+    );
+  }
   bot.use(actionsComposer(shared));
   bot.use(privateComposer({ ...shared, clock, reminderHour: options.reminderHour }));
   // Any other button press, for example one on a very old message.
@@ -102,6 +134,26 @@ export function createApp(options: AppOptions): App {
     clock,
     reminderHour: options.reminderHour,
   });
+  const newTasks = new NewTaskService({ ...shared, api: bot.api, clock });
 
-  return { bot, reminders, syncCommands: () => syncCommands(bot.api), syncDescriptions: () => syncDescriptions(bot.api) };
+  let polling: Promise<unknown> = Promise.resolve();
+  const poll = (): Promise<void> => {
+    const run = async (): Promise<void> => {
+      if (boards) await boards.refreshAll().catch((error: unknown) => logError(options.logger, error, 'board_poll_failed'));
+      await newTasks.run().catch((error: unknown) => logError(options.logger, error, 'new_task_poll_failed'));
+    };
+    const result = polling.then(run);
+    polling = result.catch(() => undefined);
+    return result;
+  };
+
+  return {
+    bot,
+    reminders,
+    boards,
+    newTasks,
+    poll,
+    syncCommands: () => syncCommands(bot.api),
+    syncDescriptions: () => syncDescriptions(bot.api),
+  };
 }

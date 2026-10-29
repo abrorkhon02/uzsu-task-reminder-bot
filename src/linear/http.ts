@@ -4,6 +4,7 @@ import { realSleep, type Sleep } from '../text';
 import {
   CLOSED_STATE_TYPES,
   LinearError,
+  OPEN_STATE_TYPES,
   type LinearClient,
   type LinearIssue,
   type LinearState,
@@ -18,6 +19,8 @@ const DEFAULT_RETRY_AFTER_SECONDS = 2;
 const MAX_RETRY_AFTER_SECONDS = 30;
 const PAGE_SIZE = 100;
 const MAX_PAGES = 10;
+/** The workspace-wide list for the boards may be longer than one person's tasks. */
+const MAX_OPEN_PAGES = 30;
 
 export interface HttpLinearOptions {
   apiKey: string;
@@ -42,7 +45,7 @@ const ISSUE_FIELDS = `
   dueDate
   team { id name }
   state { id name type }
-  assignee { id }
+  assignee { id name email }
 `;
 
 /**
@@ -88,23 +91,42 @@ export class HttpLinearClient implements LinearClient {
   }
 
   async listAssignedOpenIssues(userId: string): Promise<LinearIssue[]> {
+    return this.pageIssues(
+      `query AssignedIssues($userId: ID!, $first: Int!, $after: String, $closed: [String!]) {
+         issues(
+           first: $first
+           after: $after
+           filter: { assignee: { id: { eq: $userId } }, state: { type: { nin: $closed } } }
+         ) {
+           nodes { ${ISSUE_FIELDS} }
+           pageInfo { hasNextPage endCursor }
+         }
+       }`,
+      { userId, closed: CLOSED_STATE_TYPES },
+      MAX_PAGES,
+    );
+  }
+
+  async listOpenIssues(): Promise<LinearIssue[]> {
+    return this.pageIssues(
+      `query OpenIssues($first: Int!, $after: String, $types: [String!]) {
+         issues(first: $first, after: $after, filter: { state: { type: { in: $types } } }) {
+           nodes { ${ISSUE_FIELDS} }
+           pageInfo { hasNextPage endCursor }
+         }
+       }`,
+      { types: OPEN_STATE_TYPES },
+      MAX_OPEN_PAGES,
+    );
+  }
+
+  /** Follows the cursor of a paginated `issues` query; the query takes $first and $after. */
+  private async pageIssues(query: string, variables: Record<string, unknown>, maxPages: number): Promise<LinearIssue[]> {
     const issues: LinearIssue[] = [];
     let cursor: string | null = null;
-    for (let page = 0; page < MAX_PAGES; page += 1) {
+    for (let page = 0; page < maxPages; page += 1) {
       const data: { issues?: { nodes?: unknown[]; pageInfo?: { hasNextPage?: boolean; endCursor?: string | null } } } =
-        await this.request(
-          `query AssignedIssues($userId: ID!, $first: Int!, $after: String, $closed: [String!]) {
-             issues(
-               first: $first
-               after: $after
-               filter: { assignee: { id: { eq: $userId } }, state: { type: { nin: $closed } } }
-             ) {
-               nodes { ${ISSUE_FIELDS} }
-               pageInfo { hasNextPage endCursor }
-             }
-           }`,
-          { userId, first: PAGE_SIZE, after: cursor, closed: CLOSED_STATE_TYPES },
-        );
+        await this.request(query, { ...variables, first: PAGE_SIZE, after: cursor });
       for (const node of data.issues?.nodes ?? []) {
         const issue = parseIssue(node);
         if (issue) issues.push(issue);
@@ -113,7 +135,7 @@ export class HttpLinearClient implements LinearClient {
       if (!info?.hasNextPage || !info.endCursor) return issues;
       cursor = info.endCursor;
     }
-    this.logger.warn({ event: 'linear_issue_pages_capped', pages: MAX_PAGES }, 'issue list capped');
+    this.logger.warn({ event: 'linear_issue_pages_capped', pages: maxPages }, 'issue list capped');
     return issues;
   }
 
@@ -295,5 +317,17 @@ function parseIssue(value: unknown): LinearIssue | null {
   if (!id || !identifier || title === null || !url || !team || !state) return null;
   const rawDue = node.dueDate;
   const dueDate = typeof rawDue === 'string' && isIsoDate(rawDue.slice(0, 10)) ? rawDue.slice(0, 10) : null;
-  return { id, identifier, title, url, dueDate, team, state, assigneeId: str(asObject(node.assignee)?.id) };
+  const assignee = asObject(node.assignee);
+  return {
+    id,
+    identifier,
+    title,
+    url,
+    dueDate,
+    team,
+    state,
+    assigneeId: str(assignee?.id),
+    assigneeName: str(assignee?.name),
+    assigneeEmail: str(assignee?.email),
+  };
 }

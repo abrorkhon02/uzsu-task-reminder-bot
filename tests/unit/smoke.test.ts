@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { ConfigError, parsePeople } from '../../src/config';
+import { ConfigError, parseDepartments, parsePeople } from '../../src/config';
 import {
+  checkGroupMember,
   checkMigrations,
   describeError,
   formatResult,
@@ -24,7 +25,10 @@ const finished = { finishedAt: new Date(), rolledBackAt: null };
 function deps(over: Partial<SmokeDeps> & { services?: Partial<SmokeServices>; linear?: FakeLinear } = {}): SmokeDeps {
   const linear = over.linear ?? new FakeLinear();
   const services: SmokeServices = {
-    telegram: { getMe: () => Promise.resolve({ id: 1, username: 'reminder_test_bot' }) },
+    telegram: {
+      getMe: () => Promise.resolve({ id: 1, username: 'reminder_test_bot' }),
+      getChatMember: () => Promise.resolve({ status: 'administrator', can_pin_messages: true, can_delete_messages: true }),
+    },
     linear,
     ping: () => Promise.resolve(),
     readApplied: () => Promise.resolve([{ name: '20261029120000_init', ...finished }]),
@@ -33,6 +37,7 @@ function deps(over: Partial<SmokeDeps> & { services?: Partial<SmokeServices>; li
   return {
     env: over.env ?? ENV,
     build: () => services,
+    readDepartments: over.readDepartments ?? (() => null),
     readPeople: over.readPeople ?? (() => parsePeople([{ name: 'A B', telegramUsername: 'a_user', linearEmail: 'a@example.org' }])),
     migrationsOnDisk: over.migrationsOnDisk ?? (() => ['20261029120000_init']),
   };
@@ -44,6 +49,7 @@ describe('runSmoke', () => {
     expect(results.map(formatResult)).toEqual([
       'PASS environment: all required variables are set and well-formed',
       'PASS people config: 1 people listed',
+      'PASS departments config: not configured, the boards and the group are off',
       'PASS telegram getMe: @reminder_test_bot',
       'PASS linear viewer: the API key is accepted',
       'PASS done state in Linear: In Review exists in 1 of 2 teams; the Done button refuses in: Design',
@@ -53,10 +59,81 @@ describe('runSmoke', () => {
     expect(results.every((r) => r.ok)).toBe(true);
   });
 
+  describe('with a department group', () => {
+    const group = () =>
+      parseDepartments({
+        chatId: -1001000000300,
+        departments: [{ key: 'ops', name: 'Operations', emoji: 'x', topicId: 11, members: ['a@example.org'] }],
+      });
+
+    it('checks the configuration and the bot\'s rights in the group, asking for the bot itself', async () => {
+      const asked: [number, number][] = [];
+      const results = await runSmoke(
+        deps({
+          readDepartments: group,
+          services: {
+            telegram: {
+              getMe: () => Promise.resolve({ id: 4242, username: 'reminder_test_bot' }),
+              getChatMember: (chatId, userId) => {
+                asked.push([chatId, userId]);
+                return Promise.resolve({ status: 'administrator', can_pin_messages: true, can_delete_messages: true });
+              },
+            },
+          },
+        }),
+      );
+      expect(results.map(formatResult).slice(2, 5)).toEqual([
+        'PASS departments config: 1 departments in one group',
+        'PASS telegram getMe: @reminder_test_bot',
+        'PASS department group membership: administrator, may pin and delete messages',
+      ]);
+      expect(asked).toEqual([[-1001000000300, 4242]]);
+    });
+
+    it('fails an invalid departments file and does not look at the group', async () => {
+      const results = await runSmoke(
+        deps({
+          readDepartments: () => {
+            throw new ConfigError('invalid departments config: chatId: must be a group chat id (a negative number)');
+          },
+        }),
+      );
+      expect(formatResult(results[2]!)).toBe(
+        'FAIL departments config: ConfigError: invalid departments config: chatId: must be a group chat id (a negative number)',
+      );
+      expect(results.some((r) => r.name === 'department group membership')).toBe(false);
+    });
+
+    it('fails when the bot is not in the group or the call fails', async () => {
+      const results = await runSmoke(
+        deps({
+          readDepartments: group,
+          services: {
+            telegram: {
+              getMe: () => Promise.resolve({ id: 4242 }),
+              getChatMember: () => Promise.reject(new Error('Bad Request: chat not found')),
+            },
+          },
+        }),
+      );
+      expect(formatResult(results[4]!)).toBe('FAIL department group membership: Error: Bad Request: chat not found');
+    });
+
+    it.each([
+      [{ status: 'left' }, 'FAIL', 'the bot is "left" in the group'],
+      [{ status: 'member' }, 'FAIL', 'the bot is a member but not an administrator'],
+      [{ status: 'administrator', can_delete_messages: true }, 'FAIL', 'administrator without the right to pin messages'],
+      [{ status: 'administrator', can_pin_messages: true }, 'PASS', 'administrator, may pin messages; cannot delete messages, so /board commands stay in the topic'],
+      [{ status: 'creator' }, 'PASS', 'owner of the group'],
+    ])('judges the bot\'s rights %j', (member, verdict, detail) => {
+      expect(formatResult(checkGroupMember(member))).toBe(`${verdict} department group membership: ${detail}`);
+    });
+  });
+
   it('fails the environment check by naming the missing variables only', async () => {
     const results = await runSmoke(deps({ env: { BOT_TOKEN: ENV.BOT_TOKEN, LINEAR_API_KEY: '' } }));
     expect(formatResult(results[0]!)).toBe('FAIL environment: missing: DATABASE_URL, LINEAR_API_KEY');
-    expect(results.slice(2).every((r) => !r.ok && r.detail.startsWith('skipped'))).toBe(true);
+    expect(results.slice(3).every((r) => !r.ok && r.detail.startsWith('skipped'))).toBe(true);
   });
 
   it('fails a malformed environment without echoing a value', async () => {
@@ -75,14 +152,14 @@ describe('runSmoke', () => {
       }),
     );
     expect(formatResult(results[1]!)).toBe('FAIL people config: ConfigError: people config is missing or is not valid JSON');
-    expect(results[2]!.ok).toBe(true);
+    expect(results[3]!.ok).toBe(true);
   });
 
   it('fails when no team has the done state', async () => {
     const linear = new FakeLinear();
     linear.teamStates.set(TEAMS.ops.id, [STATES.todo, STATES.done]);
     const results = await runSmoke(deps({ linear }));
-    expect(formatResult(results[4]!)).toBe('FAIL done state in Linear: no team has a state named In Review');
+    expect(formatResult(results[5]!)).toBe('FAIL done state in Linear: no team has a state named In Review');
   });
 
   it('fails the migrations check when one is pending', async () => {
@@ -101,7 +178,7 @@ describe('runSmoke', () => {
     const results = await runSmoke(
       deps({
         services: {
-          telegram: { getMe: () => Promise.reject(leak) },
+          telegram: { getMe: () => Promise.reject(leak), getChatMember: () => Promise.reject(leak) },
           linear: { viewer: () => Promise.reject(leak), listTeams: () => Promise.reject(leak), listTeamStates: () => Promise.reject(leak) },
           ping: () => Promise.reject(leak),
         },

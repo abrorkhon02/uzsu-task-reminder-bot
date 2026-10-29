@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { ConfigError, parseEnv, parsePeople, PeopleDirectory } from '../../src/config';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ConfigError, loadDepartments, parseDepartments, parseEnv, parsePeople, PeopleDirectory } from '../../src/config';
 
 const GOOD_ENV = {
   BOT_TOKEN: '123456:TEST-TOKEN-NOT-A-REAL-TELEGRAM-TOKEN',
@@ -97,5 +100,67 @@ describe('PeopleDirectory', () => {
 
   it('finds by email ignoring case', () => {
     expect(directory.findByEmail('amina@example.org')?.name).toBe('Amina Karimova');
+  });
+});
+
+describe('parseDepartments', () => {
+  const ops = { key: 'ops', name: 'Operations', emoji: '🛠', topicId: 11, members: ['amina@example.org'] };
+  const finance = { key: 'finance', name: 'Finance', emoji: '💶', topicId: 12, members: ['dilnoza@example.org'] };
+  const valid = { chatId: -1001000000300, departments: [ops, finance] };
+
+  it('accepts a valid file', () => {
+    expect(parseDepartments(valid)).toEqual(valid);
+  });
+
+  it.each([
+    ['a chat id that is not a group', { ...valid, chatId: 5 }],
+    ['no departments', { ...valid, departments: [] }],
+    ['an unknown field', { ...valid, extra: true }],
+    ['a department without members', { ...valid, departments: [{ ...ops, members: [] }] }],
+    ['a member that is not an email', { ...valid, departments: [{ ...ops, members: ['amina'] }] }],
+    ['a topic id of zero', { ...valid, departments: [{ ...ops, topicId: 0 }] }],
+    ['a topic id as text', { ...valid, departments: [{ ...ops, topicId: '11' }] }],
+    ['a key with capitals', { ...valid, departments: [{ ...ops, key: 'Ops' }] }],
+    ['an empty name', { ...valid, departments: [{ ...ops, name: ' ' }] }],
+    ['a key used twice', { ...valid, departments: [ops, { ...finance, key: 'ops' }] }],
+    ['a topic used twice', { ...valid, departments: [ops, { ...finance, topicId: 11 }] }],
+    ['a member in two departments, in another case', { ...valid, departments: [ops, { ...finance, members: ['AMINA@example.org'] }] }],
+    ['a member twice in one department', { ...valid, departments: [{ ...ops, members: ['amina@example.org', 'Amina@example.org'] }] }],
+  ])('rejects %s', (_label, raw) => {
+    expect(() => parseDepartments(raw)).toThrow(ConfigError);
+  });
+
+  it('does not echo a value', () => {
+    try {
+      parseDepartments({ ...valid, departments: [{ ...ops, members: ['secret-not-an-email'] }] });
+      expect.unreachable();
+    } catch (error) {
+      expect((error as Error).message).not.toContain('secret-not-an-email');
+    }
+  });
+});
+
+describe('loadDepartments', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'departments-'));
+
+  it('returns null when the file does not exist: the boards are off', () => {
+    expect(loadDepartments(join(dir, 'absent.json'))).toBeNull();
+  });
+
+  it('reads a valid file', () => {
+    const path = join(dir, 'ok.json');
+    writeFileSync(
+      path,
+      JSON.stringify({ chatId: -1001, departments: [{ key: 'ops', name: 'Ops', emoji: 'x', topicId: 2, members: ['a@example.org'] }] }),
+    );
+    expect(loadDepartments(path)?.chatId).toBe(-1001);
+  });
+
+  it('refuses a file that is present but broken', () => {
+    const path = join(dir, 'broken.json');
+    writeFileSync(path, '{ not json');
+    expect(() => loadDepartments(path)).toThrow(/not valid JSON/);
+    writeFileSync(path, '{"chatId": 1, "departments": []}');
+    expect(() => loadDepartments(path)).toThrow(ConfigError);
   });
 });

@@ -14,6 +14,14 @@ export const TEAMS = {
   design: { id: 'team-design', name: 'Design' },
 } satisfies Record<string, LinearTeam>;
 
+/** The Linear users of the tests, by id: the name and email an issue shows for its assignee. */
+export const LINEAR_USERS: Record<string, { name: string; email: string }> = {
+  'lu-amina': { name: 'Amina Karimova', email: 'amina.karimova@example.org' },
+  'lu-bek': { name: 'Bekzod Nurov', email: 'bekzod@example.org' },
+  'lu-dilnoza': { name: 'Dilnoza Saidova', email: 'dilnoza@example.org' },
+  'lu-outsider': { name: 'Olga Outsider', email: 'olga@example.org' },
+};
+
 export interface IssueSpec {
   id: string;
   identifier?: string;
@@ -26,6 +34,7 @@ export interface IssueSpec {
 }
 
 export function makeIssue(spec: IssueSpec): LinearIssue {
+  const assigneeId = spec.assigneeId === undefined ? null : spec.assigneeId;
   return {
     id: spec.id,
     identifier: spec.identifier ?? `OPS-${spec.id.replace(/\D/g, '') || '1'}`,
@@ -34,7 +43,9 @@ export function makeIssue(spec: IssueSpec): LinearIssue {
     dueDate: spec.dueDate === undefined ? null : spec.dueDate,
     team: spec.team ?? TEAMS.ops,
     state: spec.state ?? STATES.progress,
-    assigneeId: spec.assigneeId === undefined ? null : spec.assigneeId,
+    assigneeId,
+    assigneeName: assigneeId ? (LINEAR_USERS[assigneeId]?.name ?? 'Someone') : null,
+    assigneeEmail: assigneeId ? (LINEAR_USERS[assigneeId]?.email ?? null) : null,
   };
 }
 
@@ -42,7 +53,7 @@ export type FakeMethod = keyof LinearClient;
 
 /**
  * In-memory Linear. listAssignedOpenIssues returns every issue assigned to
- * the user, closed ones included, so the bot's own filtering is what the
+ * the user, and listOpenIssues every issue of the workspace, closed ones included, so the bot's own filtering is what the
  * tests exercise. Writes change the stored issue, as Linear would.
  */
 export class FakeLinear implements LinearClient {
@@ -97,6 +108,11 @@ export class FakeLinear implements LinearClient {
   listAssignedOpenIssues(userId: string): Promise<LinearIssue[]> {
     this.enter('listAssignedOpenIssues', [userId]);
     return Promise.resolve([...this.issues.values()].filter((i) => i.assigneeId === userId).map((i) => ({ ...i })));
+  }
+
+  listOpenIssues(): Promise<LinearIssue[]> {
+    this.enter('listOpenIssues', []);
+    return Promise.resolve([...this.issues.values()].map((i) => ({ ...i })));
   }
 
   getIssue(issueId: string): Promise<LinearIssue | null> {

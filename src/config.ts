@@ -64,6 +64,54 @@ export const peopleSchema = z
 
 export type PersonEntry = z.infer<typeof personSchema>;
 
+/** One department: a topic of the group, and the people whose tasks its board shows. */
+export const departmentSchema = z
+  .object({
+    key: z.string().regex(/^[a-z][a-z0-9_-]{1,31}$/, 'must be 2 to 32 lower-case letters, digits, - or _'),
+    name: z.string().trim().min(1).max(60),
+    emoji: z.string().trim().min(1).max(16),
+    topicId: z.number().int().positive(),
+    members: z.array(z.email().max(254)).min(1, 'must list at least one member').max(100),
+  })
+  .strict();
+
+/** The group that holds one topic per department. */
+export const departmentsSchema = z
+  .object({
+    chatId: z.number().int().refine((n) => n < 0, 'must be a group chat id (a negative number)'),
+    departments: z.array(departmentSchema).min(1).max(30),
+  })
+  .strict()
+  .superRefine((config, ctx) => {
+    const keys = new Set<string>();
+    const topics = new Set<number>();
+    const members = new Set<string>();
+    config.departments.forEach((department, index) => {
+      if (keys.has(department.key)) {
+        ctx.addIssue({ code: 'custom', path: ['departments', index, 'key'], message: 'listed twice' });
+      }
+      keys.add(department.key);
+      if (topics.has(department.topicId)) {
+        ctx.addIssue({ code: 'custom', path: ['departments', index, 'topicId'], message: 'used by two departments' });
+      }
+      topics.add(department.topicId);
+      department.members.forEach((email, memberIndex) => {
+        const lower = email.toLowerCase();
+        if (members.has(lower)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['departments', index, 'members', memberIndex],
+            message: 'a member may be in only one department',
+          });
+        }
+        members.add(lower);
+      });
+    });
+  });
+
+export type DepartmentEntry = z.infer<typeof departmentSchema>;
+export type DepartmentsConfig = z.infer<typeof departmentsSchema>;
+
 export class ConfigError extends Error {
   override readonly name = 'ConfigError';
 }
@@ -100,6 +148,34 @@ export function loadPeople(path: string): PersonEntry[] {
     throw new ConfigError('people config is missing or is not valid JSON');
   }
   return parsePeople(raw);
+}
+
+export function parseDepartments(raw: unknown): DepartmentsConfig {
+  const result = departmentsSchema.safeParse(raw);
+  if (!result.success) throw new ConfigError(`invalid departments config: ${describeIssues(result.error)}`);
+  return result.data;
+}
+
+/**
+ * config/departments.json. The file is optional: without it the department
+ * boards are off and the bot works in private chats only. A file that is
+ * present but invalid stops the start.
+ */
+export function loadDepartments(path: string): DepartmentsConfig | null {
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw new ConfigError('departments config cannot be read');
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new ConfigError('departments config is not valid JSON');
+  }
+  return parseDepartments(raw);
 }
 
 /** The configured executives, looked up by Telegram username or by Linear email, both case-insensitively. */

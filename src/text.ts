@@ -37,3 +37,10 @@ export function link(url: string, label: string): string {
 
 export type Sleep = (ms: number) => Promise<void>;
 export const realSleep: Sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Length of an HTML message as Telegram counts it: tags removed and entities decoded. */
+export function visibleLength(html: string): number {
+  return html
+    .replace(/<[^>]*>/g, '')
+    .replace(/&(?:amp|lt|gt|quot);/g, '_').length;
+}

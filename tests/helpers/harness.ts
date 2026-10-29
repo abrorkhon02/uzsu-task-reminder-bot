@@ -5,7 +5,7 @@ import type { Update } from 'grammy/types';
 import { expect } from 'vitest';
 import { createApp, type App } from '../../src/app';
 import type { BotContext } from '../../src/bot/context';
-import { parsePeople, PeopleDirectory } from '../../src/config';
+import { parseDepartments, parsePeople, PeopleDirectory } from '../../src/config';
 import { createLogger, type Logger } from '../../src/logger';
 import { PrismaStore } from '../../src/store/prismaStore';
 import type { Store } from '../../src/store/types';
@@ -33,6 +33,23 @@ export const PEOPLE_CONFIG = [
   { name: 'Dilnoza Saidova', telegramUsername: 'dilnoza_s', linearEmail: 'dilnoza@example.org' },
 ];
 
+/** The department group of the tests: the Operations topic holds Amina and Bek, Finance holds Dilnoza. */
+export const GROUP = { chatId: -1001000000300, opsTopic: 11, financeTopic: 12 };
+
+export const DEPARTMENTS_CONFIG = {
+  chatId: GROUP.chatId,
+  departments: [
+    {
+      key: 'ops',
+      name: 'Operations',
+      emoji: '🛠',
+      topicId: GROUP.opsTopic,
+      members: ['amina.karimova@example.org', 'bekzod@example.org'],
+    },
+    { key: 'finance', name: 'Finance', emoji: '💶', topicId: GROUP.financeTopic, members: ['dilnoza@example.org'] },
+  ],
+};
+
 let sharedPrisma: PrismaClient | null = null;
 
 export function usingPrisma(): boolean {
@@ -48,7 +65,7 @@ export function testPrisma(): PrismaClient {
 
 /** Empties every table. Only ever pointed at the throwaway test database. */
 export async function truncateAll(prisma: PrismaClient): Promise<void> {
-  await prisma.$executeRawUnsafe('TRUNCATE TABLE "sent_reminders", "issue_mutes", "people", "bot_state" CASCADE');
+  await prisma.$executeRawUnsafe('TRUNCATE TABLE "sent_reminders", "issue_mutes", "seen_issues", "department_boards", "people", "bot_state" CASCADE');
 }
 
 async function makeStore(): Promise<Store> {
@@ -80,6 +97,8 @@ export interface HarnessOptions {
   doneStateName?: string;
   reminderHour?: number;
   people?: unknown;
+  /** The department group; boards and /board are off when left out. */
+  departments?: unknown;
 }
 
 /** The Linear workspace of the tests: three users, with the emails of PEOPLE_CONFIG. */
@@ -113,6 +132,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     logger,
     doneStateName: options.doneStateName ?? 'In Review',
     reminderHour: options.reminderHour ?? 9,
+    departments: options.departments === undefined ? null : parseDepartments(options.departments),
     clock: () => now.value,
     botInfo: BOT_INFO,
     sleep: (ms) => {

@@ -3,6 +3,9 @@ import type { IsoDate } from '../domain/types';
 /** Workflow state types in Linear that mean the work is over. */
 export const CLOSED_STATE_TYPES: readonly string[] = ['completed', 'canceled'];
 
+/** Workflow state types that count as open work on a board. */
+export const OPEN_STATE_TYPES: readonly string[] = ['unstarted', 'started'];
+
 export interface LinearUser {
   id: string;
   name: string;
@@ -34,6 +37,8 @@ export interface LinearIssue {
   state: LinearState;
   /** Null when nobody is assigned. */
   assigneeId: string | null;
+  assigneeName: string | null;
+  assigneeEmail: string | null;
 }
 
 /**
@@ -51,6 +56,11 @@ export interface LinearClient {
    * with or without a due date.
    */
   listAssignedOpenIssues(userId: string): Promise<LinearIssue[]>;
+  /**
+   * Every issue of the workspace whose state type is unstarted or started,
+   * assigned or not, for the department boards.
+   */
+  listOpenIssues(): Promise<LinearIssue[]>;
   /** One issue as it is now, or null when it does not exist or is not visible. */
   getIssue(issueId: string): Promise<LinearIssue | null>;
   listTeams(): Promise<LinearTeam[]>;

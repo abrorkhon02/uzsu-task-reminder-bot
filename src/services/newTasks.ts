@@ -1,0 +1,110 @@
+import { GrammyError } from 'grammy';
+import type { Api } from 'grammy';
+import { reminderKeyboard } from '../bot/keyboards';
+import { newTaskText } from '../copy';
+import type { PeopleDirectory } from '../config';
+import { isQuietHour, type Clock } from '../domain/dates';
+import type { PersonRecord } from '../domain/types';
+import type { LinearClient, LinearIssue } from '../linear/types';
+import { logError, type Logger } from '../logger';
+import type { Store } from '../store/types';
+import { isOpen, snapshotOf } from './issues';
+
+export interface NewTaskServiceOptions {
+  store: Store;
+  linear: LinearClient;
+  api: Pick<Api, 'sendMessage'>;
+  people: PeopleDirectory;
+  logger: Logger;
+  clock: Clock;
+  doneStateName: string;
+}
+
+/** What one poll did, in counts only. */
+export interface NewTaskSummary {
+  people: number;
+  /** People whose existing issues were recorded silently. */
+  seeded: number;
+  announced: number;
+  /** New tasks kept for later because of the quiet hours. */
+  held: number;
+  failures: number;
+}
+
+/**
+ * Tells a linked person, privately, about an issue newly assigned to them.
+ * A person's first poll only records their current issues, so nobody is
+ * flooded; from then on an issue the bot has not seen assigned to them is
+ * announced once. Announcing is claim-then-send, like the reminders: the
+ * (person, issue) slot is taken first and freed when the message was not
+ * delivered. Nothing is sent between 22:00 and 08:00 Berlin time; such
+ * issues stay unseen and go out at the first poll after 08:00.
+ */
+export class NewTaskService {
+  constructor(private readonly options: NewTaskServiceOptions) {}
+
+  async run(): Promise<NewTaskSummary> {
+    const { store, people, logger, clock } = this.options;
+    const quiet = isQuietHour(clock());
+    const summary: NewTaskSummary = { people: 0, seeded: 0, announced: 0, held: 0, failures: 0 };
+    for (const person of await store.listPeople()) {
+      if (!people.findByEmail(person.email)) continue;
+      summary.people += 1;
+      try {
+        await this.pollPerson(person, quiet, summary);
+      } catch (error) {
+        logError(logger, error, 'new_task_poll_failed');
+        summary.failures += 1;
+      }
+    }
+    logger.info({ event: 'new_task_poll', ...summary }, 'new task poll finished');
+    return summary;
+  }
+
+  private async pollPerson(person: PersonRecord, quiet: boolean, summary: NewTaskSummary): Promise<void> {
+    const { store, linear, clock, doneStateName } = this.options;
+    const issues = await linear.listAssignedOpenIssues(person.linearUserId);
+    const mine = issues.filter((issue) => issue.assigneeId === person.linearUserId);
+
+    if (!person.seededAt) {
+      await store.seedSeen(person.id, mine.map((issue) => issue.id), clock());
+      summary.seeded += 1;
+      return;
+    }
+
+    const seen = await store.seenIssueIds(person.id);
+    // An issue that left the person (reassigned, closed) is forgotten, so coming back counts as new.
+    await store.pruneSeen(person.id, mine.map((issue) => issue.id));
+    for (const issue of mine) {
+      if (seen.has(issue.id)) continue;
+      if (!isOpen(issue, doneStateName)) {
+        // Already in review or finished: never announced.
+        await store.markSeen(person.id, issue.id);
+        continue;
+      }
+      if (quiet) {
+        summary.held += 1;
+        continue;
+      }
+      await this.announce(person, issue, summary);
+    }
+  }
+
+  private async announce(person: PersonRecord, issue: LinearIssue, summary: NewTaskSummary): Promise<void> {
+    const { store, api, logger } = this.options;
+    const snapshot = snapshotOf(issue);
+    if (!(await store.claimSeen(person.id, snapshot))) return;
+    try {
+      await api.sendMessage(person.telegramId, newTaskText(snapshot, issue.dueDate), {
+        reply_markup: reminderKeyboard(issue.id, issue.url),
+      });
+      summary.announced += 1;
+    } catch (error) {
+      logError(logger, error, 'new_task_send_failed');
+      // A person who blocked the bot is not asked again every five minutes; any other failure is retried at the next poll.
+      if (error instanceof GrammyError && error.error_code === 403) return;
+      await store.releaseSeen(person.id, issue.id);
+      summary.failures += 1;
+    }
+  }
+}

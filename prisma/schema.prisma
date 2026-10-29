@@ -10,6 +10,10 @@
 //   "Stop reminding" or after "Done".
 // - BotState: small key/value rows, for example the date of the last
 //   completed daily run.
+// - SeenIssue: an issue the bot has already seen assigned to a person, so a
+//   new assignment is announced once. Rows without a snapshot were recorded
+//   silently when the person was seeded.
+// - DepartmentBoard: the Telegram message that holds a department's board.
 
 generator client {
   provider = "prisma-client-js"
@@ -37,9 +41,12 @@ model Person {
   telegramId    BigInt   @unique @map("telegram_id")
   linearUserId  String   @map("linear_user_id") @db.VarChar(64)
   linkedAt      DateTime @default(now()) @map("linked_at") @db.Timestamptz(3)
+  // Set once the person's existing issues were recorded as seen, silently.
+  seededAt      DateTime? @map("seeded_at") @db.Timestamptz(3)
 
   reminders SentReminder[]
   mutes     IssueMute[]
+  seen      SeenIssue[]
 
   @@map("people")
 }
@@ -76,6 +83,32 @@ model IssueMute {
 
   @@unique([personId, issueId], map: "issue_mutes_person_issue_key")
   @@map("issue_mutes")
+}
+
+model SeenIssue {
+  personId    String   @map("person_id") @db.Uuid
+  issueId     String   @map("issue_id") @db.VarChar(64)
+  firstSeenAt DateTime @default(now()) @map("first_seen_at") @db.Timestamptz(3)
+  identifier  String?  @db.VarChar(32)
+  title       String?  @db.VarChar(512)
+  url         String?  @db.VarChar(1024)
+  teamName    String?  @map("team_name") @db.VarChar(128)
+
+  person Person @relation(fields: [personId], references: [id], onDelete: Cascade)
+
+  @@id([personId, issueId])
+  @@map("seen_issues")
+}
+
+model DepartmentBoard {
+  departmentKey String   @id @map("department_key") @db.VarChar(32)
+  chatId        BigInt   @map("chat_id")
+  topicId       Int      @map("topic_id")
+  messageId     Int      @map("message_id")
+  contentHash   String   @map("content_hash") @db.VarChar(64)
+  updatedAt     DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@map("department_boards")
 }
 
 model BotState {

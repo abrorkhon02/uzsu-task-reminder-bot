@@ -1,4 +1,12 @@
-import type { MuteReason, NewPerson, NewReminder, PersonRecord, ReminderRecord } from '../../src/domain/types';
+import type {
+  BoardRecord,
+  IssueSnapshot,
+  MuteReason,
+  NewPerson,
+  NewReminder,
+  PersonRecord,
+  ReminderRecord,
+} from '../../src/domain/types';
 import { PersonConflictError, type Store } from '../../src/store/types';
 
 /** In-memory Store with the same uniqueness rules as the database. */
@@ -7,6 +15,9 @@ export class MemoryStore implements Store {
   readonly reminders: ReminderRecord[] = [];
   readonly mutes = new Map<string, MuteReason>();
   readonly state = new Map<string, string>();
+  /** Seen issues by person id, then issue id; a null snapshot means recorded silently. */
+  readonly seen = new Map<string, Map<string, IssueSnapshot | null>>();
+  readonly boards = new Map<string, BoardRecord>();
 
   findPersonByTelegramId(telegramId: number): Promise<PersonRecord | null> {
     return Promise.resolve(this.people.find((p) => p.telegramId === telegramId) ?? null);
@@ -31,6 +42,7 @@ export class MemoryStore implements Store {
       telegramId: data.telegramId,
       linearUserId: data.linearUserId,
       linkedAt: new Date(),
+      seededAt: null,
     };
     this.people.push(record);
     return Promise.resolve(record);
@@ -78,6 +90,71 @@ export class MemoryStore implements Store {
   muteIssue(personId: string, issueId: string, reason: MuteReason): Promise<void> {
     const key = `${personId}:${issueId}`;
     if (!this.mutes.has(key)) this.mutes.set(key, reason);
+    return Promise.resolve();
+  }
+
+  findSnapshot(personId: string, issueId: string): Promise<IssueSnapshot | null> {
+    return this.findLatestReminder(personId, issueId).then((reminder) => {
+      if (reminder) {
+        const { identifier, title, url, teamName } = reminder;
+        return { issueId, identifier, title, url, teamName };
+      }
+      return this.seen.get(personId)?.get(issueId) ?? null;
+    });
+  }
+
+  private seenOf(personId: string): Map<string, IssueSnapshot | null> {
+    let map = this.seen.get(personId);
+    if (!map) {
+      map = new Map();
+      this.seen.set(personId, map);
+    }
+    return map;
+  }
+
+  seedSeen(personId: string, issueIds: readonly string[], at: Date): Promise<void> {
+    const map = this.seenOf(personId);
+    for (const id of issueIds) if (!map.has(id)) map.set(id, null);
+    const person = this.people.find((p) => p.id === personId);
+    if (person) person.seededAt = at;
+    return Promise.resolve();
+  }
+
+  seenIssueIds(personId: string): Promise<Set<string>> {
+    return Promise.resolve(new Set(this.seenOf(personId).keys()));
+  }
+
+  markSeen(personId: string, issueId: string): Promise<void> {
+    const map = this.seenOf(personId);
+    if (!map.has(issueId)) map.set(issueId, null);
+    return Promise.resolve();
+  }
+
+  claimSeen(personId: string, snapshot: IssueSnapshot): Promise<boolean> {
+    const map = this.seenOf(personId);
+    if (map.has(snapshot.issueId)) return Promise.resolve(false);
+    map.set(snapshot.issueId, snapshot);
+    return Promise.resolve(true);
+  }
+
+  releaseSeen(personId: string, issueId: string): Promise<void> {
+    this.seenOf(personId).delete(issueId);
+    return Promise.resolve();
+  }
+
+  pruneSeen(personId: string, keepIssueIds: readonly string[]): Promise<void> {
+    const keep = new Set(keepIssueIds);
+    const map = this.seenOf(personId);
+    for (const id of [...map.keys()]) if (!keep.has(id)) map.delete(id);
+    return Promise.resolve();
+  }
+
+  getBoard(departmentKey: string): Promise<BoardRecord | null> {
+    return Promise.resolve(this.boards.get(departmentKey) ?? null);
+  }
+
+  saveBoard(record: BoardRecord): Promise<void> {
+    this.boards.set(record.departmentKey, { ...record });
     return Promise.resolve();
   }
 

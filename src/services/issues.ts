@@ -24,3 +24,13 @@ export function snapshotOf(issue: LinearIssue): IssueSnapshot {
     teamName: truncate(oneLine(issue.team.name), MAX_TEAM_NAME),
   };
 }
+
+/** Open tasks in the order /tasks shows them: soonest deadline first, tasks without one last. */
+export function orderTasks(issues: readonly LinearIssue[]): LinearIssue[] {
+  return [...issues].sort((a, b) => {
+    if (a.dueDate && b.dueDate && a.dueDate !== b.dueDate) return a.dueDate < b.dueDate ? -1 : 1;
+    if (a.dueDate && !b.dueDate) return -1;
+    if (!a.dueDate && b.dueDate) return 1;
+    return a.identifier.localeCompare(b.identifier, 'en', { numeric: true });
+  });
+}

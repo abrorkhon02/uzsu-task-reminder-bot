@@ -1,7 +1,6 @@
 import { Composer } from 'grammy';
 import type { PeopleDirectory } from '../config';
 import * as copy from '../copy';
-import type { IssueSnapshot } from '../domain/types';
 import { KeyedLock } from '../keyedLock';
 import type { LinearClient, LinearIssue } from '../linear/types';
 import { logError, type Logger } from '../logger';
@@ -128,11 +127,9 @@ export function actionsComposer(options: ActionOptions): Composer<BotContext> {
     if (!auth) return;
     const issueId = ctx.callbackQuery.data.slice(STOP_PREFIX.length);
     await store.muteIssue(auth.member.person.id, issueId, 'STOPPED');
-    const reminder = await store.findLatestReminder(auth.member.person.id, issueId);
-    if (reminder) {
-      const snapshot: Pick<IssueSnapshot, 'identifier' | 'title' | 'url'> = reminder;
-      await edit(ctx, auth, copy.stoppedText(snapshot), openKeyboard(reminder.url));
-    }
+    // The message was built from a reminder or from a new-task announcement; either left a snapshot.
+    const snapshot = await store.findSnapshot(auth.member.person.id, issueId);
+    if (snapshot) await edit(ctx, auth, copy.stoppedText(snapshot), openKeyboard(snapshot.url));
     await ctx.answerCallbackQuery({ text: copy.toast.stopped });
   });
 

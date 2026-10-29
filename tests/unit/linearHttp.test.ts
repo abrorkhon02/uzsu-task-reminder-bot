@@ -54,7 +54,7 @@ const issueNode = (over: Record<string, unknown> = {}) => ({
   dueDate: '2026-10-31',
   team: { id: 'team-ops', name: 'Operations' },
   state: { id: 'st-1', name: 'In Progress', type: 'started' },
-  assignee: { id: 'u-1' },
+  assignee: { id: 'u-1', name: 'Amina Karimova', email: 'amina@example.org' },
   ...over,
 });
 
@@ -96,6 +96,26 @@ describe('HttpLinearClient', () => {
       ['issue-2', 'OPS-2', null, 'u-1', 'Operations', 'started'],
     ]);
     expect(sent[0]!.body.variables).toMatchObject({ userId: 'u-1', after: null, closed: ['completed', 'canceled'] });
+    expect(sent[1]!.body.variables).toMatchObject({ after: 'c1' });
+  });
+
+  it('reads the assignee name and email, and null when nobody is assigned', async () => {
+    const { http } = client([
+      { body: { data: { issues: { nodes: [issueNode(), issueNode({ id: 'issue-2', assignee: null })], pageInfo: { hasNextPage: false } } } } },
+    ]);
+    const issues = await http.listAssignedOpenIssues('u-1');
+    expect(issues[0]).toMatchObject({ assigneeId: 'u-1', assigneeName: 'Amina Karimova', assigneeEmail: 'amina@example.org' });
+    expect(issues[1]).toMatchObject({ assigneeId: null, assigneeName: null, assigneeEmail: null });
+  });
+
+  it('lists the open issues of the whole workspace page by page, asking for unstarted and started states only', async () => {
+    const { http, sent } = client([
+      { body: { data: { issues: { nodes: [issueNode()], pageInfo: { hasNextPage: true, endCursor: 'c1' } } } } },
+      { body: { data: { issues: { nodes: [issueNode({ id: 'issue-2', identifier: 'OPS-2', assignee: null })], pageInfo: { hasNextPage: false } } } } },
+    ]);
+    const issues = await http.listOpenIssues();
+    expect(issues.map((i) => i.id)).toEqual(['issue-1', 'issue-2']);
+    expect(sent[0]!.body.variables).toMatchObject({ types: ['unstarted', 'started'], after: null, first: 100 });
     expect(sent[1]!.body.variables).toMatchObject({ after: 'c1' });
   });
 

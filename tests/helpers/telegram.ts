@@ -109,6 +109,9 @@ export class TelegramStub {
   readonly htmlErrors: string[] = [];
   /** Inline keyboards with an empty row; tests expect this to stay empty. */
   readonly markupErrors: string[] = [];
+  /** Edits that changed nothing, which Telegram refuses; tests expect this to stay empty. */
+  readonly notModified: string[] = [];
+  private readonly gone = new Set<string>();
   /** Callback buttons longer than Telegram's 64 bytes; tests expect this to stay empty. */
   readonly dataErrors: string[] = [];
   /** Command menus by scope type, as setMyCommands wrote them. */
@@ -133,6 +136,11 @@ export class TelegramStub {
     }
   }
 
+  /** The message no longer exists in the chat (deleted by someone); editing it fails like in Telegram. */
+  markGone(chatId: number, messageId: number): void {
+    this.gone.add(`${chatId}:${messageId}`);
+  }
+
   readonly transformer: Transformer = (_prev, method, payload) => {
     const plain = JSON.parse(JSON.stringify(payload ?? {})) as Record<string, unknown>;
     const call: ApiCall = { method, payload: plain, failed: false };
@@ -153,6 +161,20 @@ export class TelegramStub {
       if (plainText(text).length > TELEGRAM_MAX_TEXT) {
         call.failed = true;
         return Promise.resolve({ ok: false, error_code: 400, description: 'Bad Request: message is too long' } as never);
+      }
+    }
+    if (method === 'editMessageText') {
+      const key = `${plain.chat_id as number}:${plain.message_id as number}`;
+      if (this.gone.has(key)) {
+        call.failed = true;
+        return Promise.resolve({ ok: false, error_code: 400, description: 'Bad Request: message to edit not found' } as never);
+      }
+      const existing = this.shown.get(key);
+      const buttons = JSON.stringify(inlineButtons(plain.reply_markup));
+      if (existing && existing.html === plain.text && JSON.stringify(existing.buttons) === buttons) {
+        this.notModified.push(key);
+        call.failed = true;
+        return Promise.resolve({ ok: false, error_code: 400, description: 'Bad Request: message is not modified' } as never);
       }
     }
     const failureIndex = this.failures.findIndex(
@@ -300,7 +322,7 @@ export function privateCallback(from: User, data: string, onMessage: number): Up
   };
 }
 
-export function groupText(from: User, chatId: number, text: string): Update {
+export function groupText(from: User, chatId: number, text: string, threadId?: number): Update {
   return {
     update_id: updateId++,
     message: {
@@ -310,6 +332,7 @@ export function groupText(from: User, chatId: number, text: string): Update {
       from,
       text,
       ...commandEntities(text),
+      ...(threadId ? { message_thread_id: threadId, is_topic_message: true } : {}),
     },
   };
 }

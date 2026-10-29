@@ -1,4 +1,13 @@
-import type { IsoDate, MuteReason, NewPerson, NewReminder, PersonRecord, ReminderRecord } from '../domain/types';
+import type {
+  BoardRecord,
+  IsoDate,
+  IssueSnapshot,
+  MuteReason,
+  NewPerson,
+  NewReminder,
+  PersonRecord,
+  ReminderRecord,
+} from '../domain/types';
 
 /** Thrown by linkPerson when the config entry or the Telegram account is already linked. */
 export class PersonConflictError extends Error {
@@ -31,6 +40,31 @@ export interface Store {
   mutedIssueIds(personId: string): Promise<Set<string>>;
   /** Idempotent: a second mute of the same issue for the same person changes nothing. */
   muteIssue(personId: string, issueId: string, reason: MuteReason): Promise<void>;
+
+  /**
+   * What a message about an issue was built from: the newest delivered
+   * reminder, else the announcement of the issue as a new task. Null when
+   * neither exists.
+   */
+  findSnapshot(personId: string, issueId: string): Promise<IssueSnapshot | null>;
+
+  /** Records issues as seen without announcing them, and marks the person as seeded. */
+  seedSeen(personId: string, issueIds: readonly string[], at: Date): Promise<void>;
+  seenIssueIds(personId: string): Promise<Set<string>>;
+  /** Records an issue as seen silently (no snapshot). Idempotent. */
+  markSeen(personId: string, issueId: string): Promise<void>;
+  /**
+   * Takes the (person, issue) slot for an announcement about to be sent.
+   * Returns false when the issue was already seen or is being announced.
+   */
+  claimSeen(personId: string, snapshot: IssueSnapshot): Promise<boolean>;
+  /** Frees the slot of an announcement that was not delivered, so a later poll can try again. */
+  releaseSeen(personId: string, issueId: string): Promise<void>;
+  /** Forgets seen issues that are no longer assigned to the person, so a later reassignment is new again. */
+  pruneSeen(personId: string, keepIssueIds: readonly string[]): Promise<void>;
+
+  getBoard(departmentKey: string): Promise<BoardRecord | null>;
+  saveBoard(record: BoardRecord, at: Date): Promise<void>;
 
   getState(key: string): Promise<string | null>;
   setState(key: string, value: string): Promise<void>;

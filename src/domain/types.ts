@@ -14,6 +14,8 @@ export interface PersonRecord {
   telegramId: number;
   linearUserId: string;
   linkedAt: Date;
+  /** When the person's existing issues were recorded as seen, silently; null before the first poll. */
+  seededAt: Date | null;
 }
 
 export interface NewPerson {
@@ -44,4 +46,13 @@ export interface ReminderRecord extends NewReminder {
   /** Null while the message is being sent. */
   sentAt: Date | null;
   messageId: number | null;
+}
+
+export interface BoardRecord {
+  departmentKey: string;
+  chatId: number;
+  topicId: number;
+  messageId: number;
+  /** Hash of the board text without its footer; an edit is sent only when it changes. */
+  contentHash: string;
 }

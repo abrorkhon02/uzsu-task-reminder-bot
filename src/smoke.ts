@@ -2,7 +2,7 @@ import { readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { PrismaClient } from '@prisma/client';
 import { Api } from 'grammy';
-import { ConfigError, loadPeople, parseEnv, type Env, type PersonEntry } from './config';
+import { ConfigError, loadDepartments, loadPeople, parseEnv, type DepartmentsConfig, type Env, type PersonEntry } from './config';
 import { HttpLinearClient } from './linear/http';
 import type { LinearClient } from './linear/types';
 import { createLogger } from './logger';
@@ -11,7 +11,7 @@ import { createLogger } from './logger';
 //
 //   npm run smoke
 //
-// It reads from Telegram (getMe), from Linear (viewer, teams, workflow
+// It reads from Telegram (getMe, getChatMember), from Linear (viewer, teams, workflow
 // states) and from the database (SELECT only), prints one PASS or FAIL line
 // per check and exits non-zero when any check fails. It never sends, edits
 // or writes anything, and never prints the bot token, the Linear key or the
@@ -33,7 +33,10 @@ export interface AppliedMigration {
 
 /** The connections the checks use, built from a valid environment. */
 export interface SmokeServices {
-  telegram: { getMe(): Promise<{ id: number; username?: string }> };
+  telegram: {
+    getMe(): Promise<{ id: number; username?: string }>;
+    getChatMember(chatId: number, userId: number): Promise<{ status: string; can_pin_messages?: boolean; can_delete_messages?: boolean }>;
+  };
   linear: Pick<LinearClient, 'viewer' | 'listTeams' | 'listTeamStates'>;
   /** Runs `SELECT 1`; throws when the database is unreachable. */
   ping: () => Promise<void>;
@@ -47,6 +50,8 @@ export interface SmokeDeps {
   build: (env: Env) => SmokeServices;
   /** Reads config/people.json; throws ConfigError when it is missing or invalid. */
   readPeople: () => PersonEntry[];
+  /** Reads config/departments.json; null when the file is absent, ConfigError when it is invalid. */
+  readDepartments: () => DepartmentsConfig | null;
   /** Names of the migration directories of this release. */
   migrationsOnDisk: () => string[];
 }
@@ -147,6 +152,28 @@ export function listMigrationDirs(path: string): string[] {
     .sort();
 }
 
+/**
+ * In the department group the bot must be a member, and an administrator
+ * with the right to pin messages (the boards are pinned). Without the right
+ * to delete messages the check still passes: only /board commands then stay
+ * in the topic.
+ */
+export function checkGroupMember(member: {
+  status: string;
+  can_pin_messages?: boolean;
+  can_delete_messages?: boolean;
+}): CheckResult {
+  const name = 'department group membership';
+  if (member.status === 'creator') return { name, ok: true, detail: 'owner of the group' };
+  if (member.status !== 'administrator') {
+    const detail = member.status === 'member' ? 'the bot is a member but not an administrator' : `the bot is "${member.status}" in the group`;
+    return { name, ok: false, detail };
+  }
+  if (member.can_pin_messages !== true) return { name, ok: false, detail: 'administrator without the right to pin messages' };
+  const note = member.can_delete_messages === true ? 'may pin and delete messages' : 'may pin messages; cannot delete messages, so /board commands stay in the topic';
+  return { name, ok: true, detail: `administrator, ${note}` };
+}
+
 /** Runs one check; any thrown error becomes a FAIL line with a redacted message. */
 async function guard(name: string, secrets: readonly string[], run: () => Promise<CheckResult>): Promise<CheckResult> {
   try {
@@ -200,17 +227,42 @@ export async function runSmoke(deps: SmokeDeps): Promise<CheckResult[]> {
     }),
   );
 
+  let departments: DepartmentsConfig | null = null;
+  try {
+    departments = deps.readDepartments();
+    const detail = departments
+      ? `${departments.departments.length} departments in one group`
+      : 'not configured, the boards and the group are off';
+    results.push({ name: 'departments config', ok: true, detail });
+  } catch (error) {
+    results.push({ name: 'departments config', ok: false, detail: describeError(error, secrets) });
+  }
+
   const services: SmokeServices | null = env ? deps.build(env) : null;
   const skipped = (name: string): CheckResult => ({ name, ok: false, detail: 'skipped, the environment is not valid' });
 
+  let botId: number | null = null;
   results.push(
     services
       ? await guard('telegram getMe', secrets, async () => {
           const me = await services.telegram.getMe();
+          botId = me.id;
           return { name: 'telegram getMe', ok: true, detail: me.username ? `@${me.username}` : 'bot answered' };
         })
       : skipped('telegram getMe'),
   );
+
+  const group = departments;
+  if (group) {
+    results.push(
+      services
+        ? await guard('department group membership', secrets, async () => {
+            if (botId === null) return { name: 'department group membership', ok: false, detail: 'skipped, getMe failed' };
+            return checkGroupMember(await services.telegram.getChatMember(group.chatId, botId));
+          })
+        : skipped('department group membership'),
+    );
+  }
 
   results.push(
     services
@@ -273,6 +325,7 @@ async function main(): Promise<void> {
         },
       }),
       readPeople: () => loadPeople(resolve(process.cwd(), 'config/people.json')),
+      readDepartments: () => loadDepartments(resolve(process.cwd(), 'config/departments.json')),
       migrationsOnDisk: () => listMigrationDirs(resolve(process.cwd(), 'prisma/migrations')),
     });
   } finally {

@@ -6,6 +6,8 @@ import {
   daysBetween,
   formatDueDate,
   isIsoDate,
+  berlinTime,
+  isQuietHour,
   isRunDue,
   reminderKindFor,
 } from '../../src/domain/dates';
@@ -165,5 +167,34 @@ describe('isRunDue', () => {
   it('uses the configured hour', () => {
     expect(isRunDue(winter('08:59'), 10, null)).toBe(false);
     expect(isRunDue(winter('09:00'), 10, null)).toBe(true);
+  });
+});
+
+describe('berlinTime', () => {
+  it('is the Berlin wall clock, in winter and in summer', () => {
+    expect(berlinTime(new Date('2026-12-15T08:05:00Z'))).toBe('09:05');
+    expect(berlinTime(new Date('2026-07-15T07:05:00Z'))).toBe('09:05');
+    expect(berlinTime(new Date('2026-12-15T23:30:00Z'))).toBe('00:30');
+  });
+});
+
+describe('isQuietHour', () => {
+  it.each([
+    ['2026-12-15T20:59:00Z', false, '21:59 CET'],
+    ['2026-12-15T21:00:00Z', true, '22:00 CET'],
+    ['2026-12-15T23:30:00Z', true, '00:30 CET'],
+    ['2026-12-16T06:59:00Z', true, '07:59 CET'],
+    ['2026-12-16T07:00:00Z', false, '08:00 CET'],
+    ['2026-07-15T19:59:00Z', false, '21:59 CEST'],
+    ['2026-07-15T20:00:00Z', true, '22:00 CEST'],
+    ['2026-07-16T05:59:00Z', true, '07:59 CEST'],
+    ['2026-07-16T06:00:00Z', false, '08:00 CEST'],
+    // The 25 hour day of 25 October 2026: the night is one hour longer, the clock hours still decide.
+    ['2026-10-25T06:59:00Z', true, '07:59 CET'],
+    ['2026-10-25T07:00:00Z', false, '08:00 CET'],
+    ['2026-10-24T19:59:00Z', false, '21:59 CEST'],
+    ['2026-10-24T20:00:00Z', true, '22:00 CEST'],
+  ])('%s is quiet: %s (%s)', (iso, quiet) => {
+    expect(isQuietHour(new Date(iso))).toBe(quiet);
   });
 });
