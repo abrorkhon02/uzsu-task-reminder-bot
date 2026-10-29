@@ -9,7 +9,7 @@ import { actionsComposer } from './bot/actions';
 import type { BotContext } from './bot/context';
 import { groupGuard } from './bot/groupGuard';
 import { privateComposer } from './bot/private';
-import { syncCommands } from './bot/profile';
+import { syncCommands, syncDescriptions } from './bot/profile';
 import { MAX_RETRY_ATTEMPTS, MAX_RETRY_DELAY_SECONDS, rateLimitRetry } from './bot/rateLimitRetry';
 import { ReminderService } from './services/reminders';
 import type { Store } from './store/types';
@@ -40,6 +40,8 @@ export interface App {
   reminders: ReminderService;
   /** Sets the command menu where it differs from copy.ts. */
   syncCommands: () => Promise<boolean>;
+  /** Sets the short description and description where they differ from copy.ts. */
+  syncDescriptions: () => Promise<boolean>;
 }
 
 /** Methods whose text is sent in HTML parse mode. */
@@ -101,5 +103,5 @@ export function createApp(options: AppOptions): App {
     reminderHour: options.reminderHour,
   });
 
-  return { bot, reminders, syncCommands: () => syncCommands(bot.api) };
+  return { bot, reminders, syncCommands: () => syncCommands(bot.api), syncDescriptions: () => syncDescriptions(bot.api) };
 }

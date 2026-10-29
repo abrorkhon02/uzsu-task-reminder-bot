@@ -52,9 +52,9 @@ describe('which day sends which reminder', () => {
 
     expect(summary).toMatchObject({ date: '2026-10-28', people: 1, sent: 3, duplicates: 0, failures: 0 });
     const byId = (id: string) => texts().find((t) => t.includes(id))!;
-    expect(byId('OPS-1')).toBe('⏳ Due in 3 days\nOPS-1 Book the hall\nTeam: Operations\nDue: Sat 31 Oct');
-    expect(byId('OPS-2')).toBe('⏰ Due today\nOPS-2 Pay the invoice\nTeam: Operations\nDue: Wed 28 Oct');
-    expect(byId('OPS-3')).toBe('⚠️ Overdue since yesterday\nOPS-3 Send the report\nTeam: Operations\nDue: Tue 27 Oct');
+    expect(byId('OPS-1')).toBe('🪿 Honk. Due in 3 days\nOPS-1 Book the hall\nTeam: Operations\nDue: Sat 31 Oct');
+    expect(byId('OPS-2')).toBe('🪿 HONK. Due today\nOPS-2 Pay the invoice\nTeam: Operations\nDue: Wed 28 Oct');
+    expect(byId('OPS-3')).toBe('🪿 HONK HONK. Overdue since yesterday\nOPS-3 Send the report\nTeam: Operations\nDue: Tue 27 Oct');
   });
 
   it.each([
@@ -184,7 +184,7 @@ describe('no reminder is sent twice', () => {
     await h.app.reminders.run(); // OVERDUE
     advanceDays(1);
     await h.app.reminders.run(); // nothing more
-    expect(texts().map((t) => t.split('\n')[0])).toEqual(['⏰ Due today', '⚠️ Overdue since yesterday']);
+    expect(texts().map((t) => t.split('\n')[0])).toEqual(['🪿 HONK. Due today', '🪿 HONK HONK. Overdue since yesterday']);
   });
 
   it('treats a changed due date as a new task: its reminders follow the new date', async () => {

@@ -24,6 +24,14 @@ export const button = {
   open: 'Open in Linear',
 };
 
+/** The bot's profile texts (plain text, set through the Bot API at startup). */
+export const profile = {
+  shortDescription: 'Honks 3 days before your deadline, on the day, and once more if you’re late 🪿',
+  description:
+    'I watch your UzSU Germany tasks in Linear and honk in good time: 3 days before the deadline, on the day, ' +
+    'and once more the day after if it is still open. Mark a task done or tell me to stop, right from the message.',
+};
+
 export const notForYou = 'This bot is for UzSU Germany executives only.';
 
 export function welcome(name: string, email: string, reminderHour: number): string {
@@ -96,15 +104,16 @@ const KIND_LINE: Record<ReminderKind, string> = {
   OVERDUE: 'Overdue since yesterday',
 };
 
-const KIND_ICON: Record<ReminderKind, string> = {
-  BEFORE: '⏳',
-  DUE: '⏰',
-  OVERDUE: '⚠️',
+/** The goose gets louder as the deadline gets closer. */
+const KIND_HONK: Record<ReminderKind, string> = {
+  BEFORE: '🪿 Honk.',
+  DUE: '🪿 HONK.',
+  OVERDUE: '🪿 HONK HONK.',
 };
 
 export function reminderText(kind: ReminderKind, issue: IssueSnapshot, dueDate: IsoDate): string {
   return [
-    `${KIND_ICON[kind]} ${bold(KIND_LINE[kind])}`,
+    `${KIND_HONK[kind]} ${bold(KIND_LINE[kind])}`,
     taskLink(issue),
     `Team: ${escapeHtml(oneLine(issue.teamName))}`,
     `Due: ${formatDueDate(dueDate)}`,

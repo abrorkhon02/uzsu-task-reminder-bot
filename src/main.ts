@@ -57,6 +57,7 @@ async function main(): Promise<void> {
   await prisma.$connect();
   await app.bot.init();
   await app.syncCommands();
+  await app.syncDescriptions().catch((error: unknown) => logError(logger, error, 'description_sync_failed'));
   // Catch-up: when today's run is owed and has not completed, it starts now.
   // The call joins the same queue as the timer, so the two never overlap.
   app.reminders.runIfDue().catch((error: unknown) => logError(logger, error, 'startup_run_failed'));
