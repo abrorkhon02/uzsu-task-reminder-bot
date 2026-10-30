@@ -22,6 +22,25 @@ export interface PersonRecord {
   pausedUntil: Date | null;
 }
 
+export type HonkKind = ReminderKind | 'NEW_TASK';
+export type HonkState = 'live' | 'handled' | 'gone';
+
+/** A message in a department topic about one task for one person. */
+export interface HonkRecord {
+  chatId: number;
+  messageId: number;
+  personId: string;
+  issueId: string;
+  kind: HonkKind;
+  identifier: string;
+  title: string;
+  url: string;
+  postedAt: Date;
+  state: HonkState;
+  /** For a handled honk: when it is removed. */
+  removeAfter: Date | null;
+}
+
 /** The private ping that belongs to a group message. */
 export interface PingRecord {
   groupChatId: number;

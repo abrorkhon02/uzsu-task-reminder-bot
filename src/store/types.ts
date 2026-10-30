@@ -4,6 +4,7 @@ import type {
   IssueSnapshot,
   MuteReason,
   NewPerson,
+  HonkRecord,
   NewReminder,
   PersonRecord,
   PingRecord,
@@ -57,6 +58,21 @@ export interface Store {
   releaseReminder(id: string): Promise<void>;
   /** The newest delivered reminder to a person about an issue, or null. */
   findLatestReminder(personId: string, issueId: string): Promise<ReminderRecord | null>;
+
+  /** Records a message just posted in a topic; it starts live. */
+  recordHonk(honk: Omit<HonkRecord, 'state' | 'removeAfter'>): Promise<void>;
+  /** The live honks about one task for one person. */
+  listLiveHonks(personId: string, issueId: string): Promise<HonkRecord[]>;
+  /** Every live honk. */
+  listAllLiveHonks(): Promise<HonkRecord[]>;
+  /** Handled honks whose removal time has come. */
+  listHandledHonksDue(now: Date): Promise<HonkRecord[]>;
+  /** Live to handled, removed at `removeAfter`. False when the honk is not live (or unknown). */
+  markHonkHandled(chatId: number, messageId: number, removeAfter: Date): Promise<boolean>;
+  /** To gone, from any other state. False when it was gone already (or unknown): only one caller removes it. */
+  markHonkGone(chatId: number, messageId: number): Promise<boolean>;
+  /** Forgets gone honks posted before an instant. */
+  purgeGoneHonks(before: Date): Promise<void>;
 
   /** Remembers the private ping that belongs to a group message. */
   recordPing(record: PingRecord): Promise<void>;

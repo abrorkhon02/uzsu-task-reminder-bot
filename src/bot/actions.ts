@@ -7,6 +7,7 @@ import { KeyedLock } from '../keyedLock';
 import type { LinearClient, LinearIssue } from '../linear/types';
 import { logError, type Logger } from '../logger';
 import { isOpen, snapshotOf } from '../services/issues';
+import { HANDLED_LIFETIME_MS } from '../services/honks';
 import { dismissPing } from '../services/pings';
 import { PersonConflictError, type Store } from '../store/types';
 import type { BotContext } from './context';
@@ -84,6 +85,10 @@ export function actionsComposer(options: ActionOptions): Composer<BotContext> {
   /** The private ping that belongs to a group message goes when its person has handled the message. */
   async function dismiss(ctx: BotContext, where: Target): Promise<void> {
     if (where.isPrivate) return;
+    // The message itself is removed 24 hours from now (see HonkService).
+    await store
+      .markHonkHandled(where.chatId, where.messageId, new Date(clock().getTime() + HANDLED_LIFETIME_MS))
+      .catch((error: unknown) => logError(logger, error, 'honk_handled_failed'));
     await dismissPing({ api: ctx.api, logger, store }, where.chatId, where.messageId);
   }
 

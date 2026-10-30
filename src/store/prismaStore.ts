@@ -7,6 +7,7 @@ import type {
   MuteReason,
   NewPerson,
   NewReminder,
+  HonkRecord,
   PersonRecord,
   PingRecord,
   ReminderRecord,
@@ -44,6 +45,22 @@ function toReminder(row: ReminderRow): ReminderRecord {
     claimedAt: row.claimedAt,
     sentAt: row.sentAt,
     messageId: row.messageId,
+  };
+}
+
+function toHonk(row: Prisma.HonkGetPayload<object>): HonkRecord {
+  return {
+    chatId: Number(row.chatId),
+    messageId: row.messageId,
+    personId: row.personId,
+    issueId: row.issueId,
+    kind: row.kind,
+    identifier: row.identifier,
+    title: row.title,
+    url: row.url,
+    postedAt: row.postedAt,
+    state: row.state,
+    removeAfter: row.removeAfter,
   };
 }
 
@@ -122,6 +139,61 @@ export class PrismaStore implements Store {
       data: { pausedUntil: null },
     });
     return result.count > 0;
+  }
+
+  async recordHonk(honk: Omit<HonkRecord, 'state' | 'removeAfter'>): Promise<void> {
+    const data = {
+      personId: honk.personId,
+      issueId: honk.issueId,
+      kind: honk.kind,
+      identifier: honk.identifier,
+      title: honk.title,
+      url: honk.url,
+      postedAt: honk.postedAt,
+    };
+    await this.prisma.honk.upsert({
+      where: { chatId_messageId: { chatId: BigInt(honk.chatId), messageId: honk.messageId } },
+      create: { chatId: BigInt(honk.chatId), messageId: honk.messageId, ...data },
+      update: { ...data, state: 'live', removeAfter: null },
+    });
+  }
+
+  async listLiveHonks(personId: string, issueId: string): Promise<HonkRecord[]> {
+    const rows = await this.prisma.honk.findMany({ where: { personId, issueId, state: 'live' }, orderBy: { postedAt: 'asc' } });
+    return rows.map(toHonk);
+  }
+
+  async listAllLiveHonks(): Promise<HonkRecord[]> {
+    const rows = await this.prisma.honk.findMany({ where: { state: 'live' }, orderBy: { postedAt: 'asc' } });
+    return rows.map(toHonk);
+  }
+
+  async listHandledHonksDue(now: Date): Promise<HonkRecord[]> {
+    const rows = await this.prisma.honk.findMany({
+      where: { state: 'handled', removeAfter: { lte: now } },
+      orderBy: { removeAfter: 'asc' },
+    });
+    return rows.map(toHonk);
+  }
+
+  async markHonkHandled(chatId: number, messageId: number, removeAfter: Date): Promise<boolean> {
+    const result = await this.prisma.honk.updateMany({
+      where: { chatId: BigInt(chatId), messageId, state: 'live' },
+      data: { state: 'handled', removeAfter },
+    });
+    return result.count > 0;
+  }
+
+  async markHonkGone(chatId: number, messageId: number): Promise<boolean> {
+    const result = await this.prisma.honk.updateMany({
+      where: { chatId: BigInt(chatId), messageId, state: { not: 'gone' } },
+      data: { state: 'gone' },
+    });
+    return result.count > 0;
+  }
+
+  async purgeGoneHonks(before: Date): Promise<void> {
+    await this.prisma.honk.deleteMany({ where: { state: 'gone', postedAt: { lt: before } } });
   }
 
   async recordPing(record: PingRecord): Promise<void> {

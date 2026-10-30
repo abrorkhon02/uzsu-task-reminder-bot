@@ -121,6 +121,8 @@ Migrations are additive after the first deployment: the init migration is never 
 
 `20261102120000_ping_cleanup` adds the `pings` table: the private ping of each silent group reminder, stored against the group message (group chat id and message id) with the ping's chat id, message id and send time. It lets the ping be deleted when the assignee handles the reminder and at the end of its Berlin day, across restarts. Additive; existing rows are untouched. Pings sent before the deployment are not in the table and stay in the private chats. Deploy order: `migrate deploy`, then `pm2 restart`.
 
+`20261103120000_honk_lifecycle` adds the `honks` table and its two enums (`HonkKind`, `HonkState`): one row for each reminder, snoozed reminder or new-task notice posted in a topic, with its state (live, handled, gone) and, for a handled one, its removal time. Additive; existing rows are untouched. Messages posted before the deployment have no row and stay in the topics. Deploy order: `migrate deploy`, then `pm2 restart`. The bot must be allowed to delete messages in the group for the cleanup to delete rather than cut messages to one line.
+
 ## 3. Start and update with PM2
 
 First start:
@@ -166,6 +168,8 @@ Events worth knowing:
 | `ping_record_failed` | A sent ping could not be stored, so it will not be deleted automatically. |
 | `ping_delete_failed` | A ping could not be deleted (already gone, or older than 48 hours); the record is removed and nothing is retried. |
 | `ping_cleanup` | The end-of-day cleanup removed pings: `deleted`, `dropped` (older than Telegram's 48 hours), `failed`. |
+| `honk_sweep` | The group-message cleanup removed messages: `deleted`, `shrunk` (Telegram refused the delete, the message was cut to one line), `gone` (not found), `failed`. |
+| `honk_delete_failed`, `honk_shrink_failed`, `honk_issue_fetch_failed`, `honk_record_failed` | A cleanup step failed with the error name and code only; a transient failure is retried at the next poll. |
 | `ping_failed` | A private ping could not be sent (typically 403: the person blocked the bot or never started it). Logged with the error code only, never retried; the group post and its dedup are unaffected. |
 | `pause_post_failed` | The pause or resume line could not be posted in the topic; the pause itself stands. |
 | `board_message_gone` | A board message was deleted; a new one is posted. |

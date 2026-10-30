@@ -9,6 +9,7 @@ import { logError, type Logger } from '../logger';
 import type { Store } from '../store/types';
 import { isOpen, snapshotOf } from './issues';
 import { endExpiredPause, isPaused, mentionOf } from './pauses';
+import type { HonkService } from './honks';
 import { pingPrivately } from './pings';
 import { loadRoster, type RosterMember } from './roster';
 
@@ -22,6 +23,8 @@ export interface NewTaskServiceOptions {
   doneStateName: string;
   /** Where announcements go; without it nothing is posted and nobody is seeded. */
   departments: DepartmentsConfig | null;
+  /** Keeps track of the messages posted, so that old ones are removed. */
+  honks: HonkService;
 }
 
 /** What one poll did, in counts only. */
@@ -147,6 +150,17 @@ export class NewTaskService {
       // The buttons under the message find their person through this record.
       await store.recordAnnouncement(person.id, issue.id, chatId, sent.message_id).catch((error: unknown) => {
         logError(logger, error, 'new_task_record_failed');
+      });
+      await this.options.honks.record({
+        chatId,
+        messageId: sent.message_id,
+        personId: person.id,
+        issueId: issue.id,
+        kind: 'NEW_TASK',
+        identifier: snapshot.identifier,
+        title: snapshot.title,
+        url: snapshot.url,
+        postedAt: this.options.clock(),
       });
       // Group messages are silent; the person is pinged privately. Whatever happens to the ping, the announcement stands.
       const ping = await pingPrivately(

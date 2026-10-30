@@ -11,6 +11,7 @@ import { logError, type Logger } from '../logger';
 import { LAST_RUN_KEY, type Store } from '../store/types';
 import { isOpen, snapshotOf } from './issues';
 import { endExpiredPause, isPaused, mentionOf } from './pauses';
+import type { HonkService } from './honks';
 import { pingPrivately } from './pings';
 import { loadRoster, type RosterMember } from './roster';
 
@@ -50,6 +51,8 @@ export interface ReminderServiceOptions {
   reminderHour: number;
   /** Where reminders go; without it nothing can be posted and every person is left out. */
   departments: DepartmentsConfig | null;
+  /** Keeps track of the messages posted, so that old ones are removed. */
+  honks: HonkService;
 }
 
 /**
@@ -240,6 +243,17 @@ export class ReminderService {
     // The message is out: the claim stays even when recording the delivery fails.
     await store.markReminderSent(claim.id, messageId, this.options.clock()).catch((error: unknown) => {
       logError(logger, error, 'reminder_mark_sent_failed');
+    });
+    await this.options.honks.record({
+      chatId,
+      messageId,
+      personId: person.id,
+      issueId: issue.id,
+      kind,
+      identifier: snapshot.identifier,
+      title: snapshot.title,
+      url: snapshot.url,
+      postedAt: this.options.clock(),
     });
     // Group messages are silent; the person is pinged privately. Whatever happens to the ping, the reminder stands.
     const ping = await pingPrivately(

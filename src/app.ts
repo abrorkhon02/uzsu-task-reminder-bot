@@ -15,6 +15,7 @@ import { syncCommands, syncDescriptions } from './bot/profile';
 import { MAX_RETRY_ATTEMPTS, MAX_RETRY_DELAY_SECONDS, rateLimitRetry } from './bot/rateLimitRetry';
 import { BoardService } from './services/boards';
 import { NewTaskService } from './services/newTasks';
+import { HonkService } from './services/honks';
 import { PingCleanup } from './services/pings';
 import { ReminderService } from './services/reminders';
 import type { Store } from './store/types';
@@ -50,6 +51,8 @@ export interface App {
   newTasks: NewTaskService;
   /** Deletes the private pings left at the end of their day. */
   pings: PingCleanup;
+  /** Removes the group messages that are handled, replaced or closed. */
+  honks: HonkService;
   /** One poll: the department boards, then the new-task messages. Joins a queue, so polls never overlap. */
   poll: () => Promise<void>;
   /** Sets the command menu where it differs from copy.ts. */
@@ -132,14 +135,23 @@ export function createApp(options: AppOptions): App {
     await ctx.answerCallbackQuery({ text: toast.stale });
   });
 
+  const honks = new HonkService({
+    store: options.store,
+    linear: options.linear,
+    api: bot.api,
+    logger: options.logger,
+    clock,
+    doneStateName: options.doneStateName,
+  });
   const reminders = new ReminderService({
     ...shared,
+    honks,
     api: bot.api,
     clock,
     reminderHour: options.reminderHour,
     departments: options.departments ?? null,
   });
-  const newTasks = new NewTaskService({ ...shared, api: bot.api, clock, departments: options.departments ?? null });
+  const newTasks = new NewTaskService({ ...shared, honks, api: bot.api, clock, departments: options.departments ?? null });
 
   const pings = new PingCleanup({ store: options.store, api: bot.api, logger: options.logger, clock });
 
@@ -148,6 +160,7 @@ export function createApp(options: AppOptions): App {
     const run = async (): Promise<void> => {
       if (boards) await boards.refreshAll().catch((error: unknown) => logError(options.logger, error, 'board_poll_failed'));
       await newTasks.run().catch((error: unknown) => logError(options.logger, error, 'new_task_poll_failed'));
+      await honks.sweep().catch((error: unknown) => logError(options.logger, error, 'honk_sweep_failed'));
       await pings.run().catch((error: unknown) => logError(options.logger, error, 'ping_cleanup_failed'));
     };
     const result = polling.then(run);
@@ -161,6 +174,7 @@ export function createApp(options: AppOptions): App {
     boards,
     newTasks,
     pings,
+    honks,
     poll,
     syncCommands: () => syncCommands(bot.api, options.departments?.chatId),
     syncDescriptions: () => syncDescriptions(bot.api),

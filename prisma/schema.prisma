@@ -15,6 +15,10 @@
 // - SeenIssue: an issue the bot has already seen assigned to a person, so a
 //   new assignment is announced once. Rows without a snapshot were recorded
 //   silently when the person was seeded.
+// - Honk: a message posted in a department topic about one task for one
+//   person (a reminder, a snoozed reminder or a new-task notice), with the
+//   state that drives its removal: live, handled (the person pressed a
+//   button; removed after 24 hours) or gone.
 // - Ping: the private message that goes with a silent group reminder, kept
 //   against the group message so it can be deleted when the person handles
 //   the reminder, or at the end of its Berlin day.
@@ -35,6 +39,20 @@ enum ReminderKind {
   DUE
   OVERDUE
   SNOOZE
+}
+
+enum HonkKind {
+  BEFORE
+  DUE
+  OVERDUE
+  SNOOZE
+  NEW_TASK
+}
+
+enum HonkState {
+  live
+  handled
+  gone
 }
 
 enum MuteReason {
@@ -130,6 +148,27 @@ model Snooze {
 
   @@id([personId, issueId])
   @@map("snoozes")
+}
+
+model Honk {
+  chatId      BigInt    @map("chat_id")
+  messageId   Int       @map("message_id")
+  personId    String    @map("person_id") @db.Uuid
+  issueId     String    @map("issue_id") @db.VarChar(64)
+  kind        HonkKind
+  // What the message was built from, for the one-line form it shrinks to.
+  identifier  String    @db.VarChar(32)
+  title       String    @db.VarChar(512)
+  url         String    @db.VarChar(1024)
+  postedAt    DateTime  @map("posted_at") @db.Timestamptz(3)
+  state       HonkState @default(live)
+  // For a handled honk: when it is removed.
+  removeAfter DateTime? @map("remove_after") @db.Timestamptz(3)
+
+  @@id([chatId, messageId])
+  @@index([personId, issueId, state])
+  @@index([state, removeAfter])
+  @@map("honks")
 }
 
 model Ping {

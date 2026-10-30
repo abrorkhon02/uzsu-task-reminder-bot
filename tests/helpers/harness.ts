@@ -65,7 +65,7 @@ export function testPrisma(): PrismaClient {
 
 /** Empties every table. Only ever pointed at the throwaway test database. */
 export async function truncateAll(prisma: PrismaClient): Promise<void> {
-  await prisma.$executeRawUnsafe('TRUNCATE TABLE "sent_reminders", "pings", "snoozes", "issue_mutes", "seen_issues", "department_boards", "people", "bot_state" CASCADE');
+  await prisma.$executeRawUnsafe('TRUNCATE TABLE "sent_reminders", "pings", "honks", "snoozes", "issue_mutes", "seen_issues", "department_boards", "people", "bot_state" CASCADE');
 }
 
 async function makeStore(): Promise<Store> {

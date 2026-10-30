@@ -169,6 +169,16 @@ export function reminderText(kind: ReminderKind, issue: IssueSnapshot, dueDate: 
   ].join('\n');
 }
 
+/** What a message shrinks to when its task has left the person's open work and Telegram will not delete it. */
+export function closedHonkText(honk: Pick<IssueSnapshot, 'identifier' | 'title' | 'url'>): string {
+  return `\u2705 ${groupTaskLink(honk)} \u00B7 closed in Linear`;
+}
+
+/** What a message shrinks to when a newer one replaced it and Telegram will not delete it. */
+export function replacedHonkText(honk: Pick<IssueSnapshot, 'identifier' | 'title' | 'url'>): string {
+  return `\u21AA\uFE0F ${groupTaskLink(honk)} \u00B7 see the newer reminder`;
+}
+
 /** The private ping that goes with a silent group message about a task. */
 export function pingText(kind: 'reminder' | 'new task', departmentName: string, issue: IssueSnapshot): string {
   return `\uD83E\uDEBF Honk. You have a ${kind} in ${escapeHtml(oneLine(departmentName))}: ${groupTaskLink(issue)}`;

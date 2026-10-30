@@ -37,6 +37,17 @@ Four buttons in two rows, `Done` `Got it` / `Tomorrow` `Stop for this task`. The
 - The buttons on such a message behave exactly as on a reminder, including the assignee-only rule.
 - A message the bot may not post (403: removed from the group, or no right to post in the topic) is not retried for the same task.
 
+## Life of a group message
+
+Every message the bot posts in a department topic about one task for one person (reminder, snoozed reminder, new-task notice) is a stored row with a state, so removal survives restarts. The 5-minute poll, which also runs at startup, does the work.
+
+- **Handled.** After `Done`, `Got it`, `Tomorrow` or `Stop for this task` the message becomes its one-line form at once, and is removed 24 hours after the press.
+- **Replaced.** When a newer message about the same task for the same person is posted (BEFORE, DUE, OVERDUE, a snoozed reminder, or a reminder after a new-task notice), the earlier live one is removed at once. Handled messages keep their own 24-hour timer.
+- **Unhandled overdue.** It stays for as long as the task is in the person's open work.
+- **Closed in Linear.** Every live message whose task is now completed, canceled, in `DONE_STATE_NAME`, deleted or no longer assigned to that person is removed at the next poll. The task is checked on its own before a message is removed, so a task merely missing from a list keeps its message. While Linear cannot be read nothing is removed.
+- **How it is removed.** The bot tries `deleteMessage`. When Telegram refuses (for example past 48 hours), the message is cut to one line without buttons instead: "✅ <title> · closed in Linear" or "↪️ <title> · see the newer reminder"; a handled message keeps the one-liner it has. A message that is not found counts as gone. The counts (`deleted`, `shrunk`, `gone`, `failed`) are logged as `honk_sweep`. A transient Telegram error (5xx, network) is retried at the next poll; other refusals are not retried.
+- Messages posted before this feature existed are not tracked and stay as they are. The private pings keep their own cleanup (see above).
+
 ## Department boards
 
 For each department of `config/departments.json` the bot posts one message in the department's topic, pins it silently, and keeps it current. One task is one line: due date in bold, the title as the link, the assignee's first name.

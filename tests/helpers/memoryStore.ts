@@ -4,6 +4,7 @@ import type {
   MuteReason,
   NewPerson,
   NewReminder,
+  HonkRecord,
   PersonRecord,
   PingRecord,
   ReminderRecord,
@@ -22,6 +23,8 @@ export class MemoryStore implements Store {
   readonly boards = new Map<string, BoardRecord>();
   /** Person id of each announcement, by "chat:message". */
   readonly announced = new Map<string, string>();
+  /** Honks by "chat:message". */
+  readonly honks = new Map<string, HonkRecord>();
   /** Pings by "group chat:group message". */
   readonly pings = new Map<string, PingRecord>();
   /** Snoozes by "person:issue". */
@@ -85,6 +88,49 @@ export class MemoryStore implements Store {
     if (expected && person.pausedUntil.getTime() !== expected.getTime()) return Promise.resolve(false);
     person.pausedUntil = null;
     return Promise.resolve(true);
+  }
+
+  recordHonk(honk: Omit<HonkRecord, 'state' | 'removeAfter'>): Promise<void> {
+    this.honks.set(`${honk.chatId}:${honk.messageId}`, { ...honk, state: 'live', removeAfter: null });
+    return Promise.resolve();
+  }
+
+  listLiveHonks(personId: string, issueId: string): Promise<HonkRecord[]> {
+    return Promise.resolve(
+      [...this.honks.values()]
+        .filter((h) => h.personId === personId && h.issueId === issueId && h.state === 'live')
+        .sort((a, b) => a.postedAt.getTime() - b.postedAt.getTime()),
+    );
+  }
+
+  listAllLiveHonks(): Promise<HonkRecord[]> {
+    return Promise.resolve([...this.honks.values()].filter((h) => h.state === 'live'));
+  }
+
+  listHandledHonksDue(now: Date): Promise<HonkRecord[]> {
+    return Promise.resolve(
+      [...this.honks.values()].filter((h) => h.state === 'handled' && h.removeAfter !== null && h.removeAfter <= now),
+    );
+  }
+
+  markHonkHandled(chatId: number, messageId: number, removeAfter: Date): Promise<boolean> {
+    const honk = this.honks.get(`${chatId}:${messageId}`);
+    if (!honk || honk.state !== 'live') return Promise.resolve(false);
+    honk.state = 'handled';
+    honk.removeAfter = removeAfter;
+    return Promise.resolve(true);
+  }
+
+  markHonkGone(chatId: number, messageId: number): Promise<boolean> {
+    const honk = this.honks.get(`${chatId}:${messageId}`);
+    if (!honk || honk.state === 'gone') return Promise.resolve(false);
+    honk.state = 'gone';
+    return Promise.resolve(true);
+  }
+
+  purgeGoneHonks(before: Date): Promise<void> {
+    for (const [key, honk] of this.honks) if (honk.state === 'gone' && honk.postedAt < before) this.honks.delete(key);
+    return Promise.resolve();
   }
 
   recordPing(record: PingRecord): Promise<void> {

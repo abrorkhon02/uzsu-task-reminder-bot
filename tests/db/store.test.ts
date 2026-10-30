@@ -289,6 +289,58 @@ describe('snoozes', () => {
   });
 });
 
+describe('honks', () => {
+  const chat = -1001000000300;
+  const honk = (owner: string, over: Partial<Parameters<typeof store.recordHonk>[0]> = {}) => ({
+    chatId: chat,
+    messageId: 100,
+    personId: owner,
+    issueId: 'i1',
+    kind: 'DUE' as const,
+    identifier: 'OPS-1',
+    title: 'Book the hall',
+    url: 'https://linear.app/example/issue/OPS-1',
+    postedAt: new Date('2026-10-28T08:00:00.000Z'),
+    ...over,
+  });
+
+  it('records a live honk, lists it by person and issue, and moves it live, handled, gone, each step once', async () => {
+    const owner = await person();
+    await store.recordHonk(honk(owner.id));
+    await store.recordHonk(honk(owner.id, { messageId: 101, issueId: 'i2', kind: 'NEW_TASK' }));
+
+    expect((await store.listLiveHonks(owner.id, 'i1')).map((h) => [h.messageId, h.kind, h.state])).toEqual([[100, 'DUE', 'live']]);
+    expect(await store.listAllLiveHonks()).toHaveLength(2);
+
+    const removeAfter = new Date('2026-10-29T08:00:00.000Z');
+    expect(await store.markHonkHandled(chat, 100, removeAfter)).toBe(true);
+    expect(await store.markHonkHandled(chat, 100, removeAfter)).toBe(false);
+    expect(await store.markHonkHandled(chat, 999, removeAfter)).toBe(false);
+    expect(await store.listAllLiveHonks()).toHaveLength(1);
+    expect(await store.listHandledHonksDue(new Date('2026-10-29T07:59:00.000Z'))).toEqual([]);
+    expect((await store.listHandledHonksDue(removeAfter)).map((h) => [h.messageId, h.state, h.removeAfter])).toEqual([[100, 'handled', removeAfter]]);
+
+    expect(await store.markHonkGone(chat, 100)).toBe(true);
+    expect(await store.markHonkGone(chat, 100)).toBe(false);
+    expect(await store.listHandledHonksDue(removeAfter)).toEqual([]);
+  });
+
+  it('forgets gone honks after a while, and a re-recorded message starts live again', async () => {
+    const owner = await person();
+    await store.recordHonk(honk(owner.id));
+    await store.markHonkGone(chat, 100);
+    await store.purgeGoneHonks(new Date('2026-10-28T07:00:00.000Z'));
+    expect(await prisma.honk.count()).toBe(1);
+    await store.purgeGoneHonks(new Date('2026-10-29T00:00:00.000Z'));
+    expect(await prisma.honk.count()).toBe(0);
+
+    await store.recordHonk(honk(owner.id));
+    await store.markHonkHandled(chat, 100, new Date('2026-10-29T08:00:00.000Z'));
+    await store.recordHonk(honk(owner.id));
+    expect((await store.listLiveHonks(owner.id, 'i1'))[0]!.removeAfter).toBeNull();
+  });
+});
+
 describe('pings', () => {
   const ping = (over: Partial<Parameters<typeof store.recordPing>[0]> = {}) => ({
     groupChatId: -1001000000300,
