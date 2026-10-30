@@ -624,10 +624,11 @@ describe('groups and channels', () => {
 });
 
 describe('command menu', () => {
-  it('is written once for every private chat, and not rewritten when it is current', async () => {
+  it('is written once for every private chat and once for the department group, and not rewritten when current', async () => {
     expect(await h.app.syncCommands()).toBe(true);
     expect(h.tg.commands.all_private_chats!.map((c) => c.command)).toEqual(['tasks', 'help', 'pause', 'resume', 'start']);
+    expect(h.tg.commands[`chat:${GROUP.chatId}`]!.map((c) => c.command)).toEqual(['pause', 'resume', 'tasks', 'board', 'help']);
     expect(await h.app.syncCommands()).toBe(false);
-    expect(h.tg.callsOf('setMyCommands')).toHaveLength(1);
+    expect(h.tg.callsOf('setMyCommands')).toHaveLength(2);
   });
 });

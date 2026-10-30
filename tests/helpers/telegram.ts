@@ -116,7 +116,7 @@ export class TelegramStub {
   private readonly gone = new Set<string>();
   /** Callback buttons longer than Telegram's 64 bytes; tests expect this to stay empty. */
   readonly dataErrors: string[] = [];
-  /** Command menus by scope type, as setMyCommands wrote them. */
+  /** Command menus by scope (the type, or chat:<id> for a chat), as setMyCommands wrote them. */
   readonly commands: Record<string, { command: string; description: string }[]> = {};
   private readonly failures: {
     method: string;
@@ -227,9 +227,9 @@ export class TelegramStub {
       case 'editMessageText':
         return { message_id: payload.message_id, date: 0, chat, from: BOT_INFO, text: payload.text };
       case 'getMyCommands':
-        return this.commands[(payload.scope as { type?: string } | undefined)?.type ?? 'default'] ?? [];
+        return this.commands[scopeKey(payload.scope)] ?? [];
       case 'setMyCommands':
-        this.commands[(payload.scope as { type?: string } | undefined)?.type ?? 'default'] =
+        this.commands[scopeKey(payload.scope)] =
           payload.commands as { command: string; description: string }[];
         return true;
       default:
@@ -303,6 +303,12 @@ export class TelegramStub {
   reset(): void {
     this.calls.length = 0;
   }
+}
+
+function scopeKey(scope: unknown): string {
+  const s = scope as { type?: string; chat_id?: number } | undefined;
+  if (!s?.type) return 'default';
+  return s.type === 'chat' ? `chat:${s.chat_id}` : s.type;
 }
 
 let updateId = 1;

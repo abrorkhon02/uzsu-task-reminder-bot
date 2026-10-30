@@ -462,11 +462,10 @@ describe('the department group', () => {
     expect(h.tg.callsOf('leaveChat').map((c) => c.payload.chat_id)).toEqual([-1001000000099, -1001000000055]);
   });
 
-  it('ignores everything said in the group except /board', async () => {
+  it('ignores everything said in the group except its commands', async () => {
     await h.send(groupText(TG.amina, GROUP.chatId, 'hello everyone', GROUP.opsTopic));
-    await h.send(groupText(TG.amina, GROUP.chatId, '/tasks', GROUP.opsTopic));
     await h.send(groupText(TG.amina, GROUP.chatId, '/start', GROUP.opsTopic));
-    await h.send(groupText(TG.stranger, GROUP.chatId, '/help'));
+    await h.send(groupText(TG.amina, GROUP.chatId, '/tasksplease', GROUP.opsTopic));
     expect(h.tg.calls).toEqual([]);
     expect(h.linear.callsOf('listAssignedOpenIssues')).toEqual([]);
   });
@@ -525,16 +524,26 @@ describe('/board', () => {
 
   it('is ignored silently from anyone who is not in people.json', async () => {
     put({ id: 'i1', identifier: 'OPS-1', title: 'Book the hall', state: progress });
-    await h.send(groupText(TG.stranger, GROUP.chatId, '/board', GROUP.opsTopic));
-    await h.send(groupText(TG.noUsername, GROUP.chatId, '/board', GROUP.opsTopic));
-    expect(h.tg.calls).toEqual([]);
+    const strangers = [
+      groupText(TG.stranger, GROUP.chatId, '/board', GROUP.opsTopic),
+      groupText(TG.noUsername, GROUP.chatId, '/board', GROUP.opsTopic),
+    ];
+    for (const update of strangers) await h.send(update);
+    // Nothing is answered or refreshed; the command messages are removed.
+    expect(h.tg.calls.map((c) => c.method)).toEqual(['deleteMessage', 'deleteMessage']);
     expect(h.linear.calls).toEqual([]);
   });
 
-  it('is ignored outside a department topic', async () => {
+  it('gets a short silent hint outside a department topic, in the topic where it was sent, and refreshes nothing', async () => {
     await h.send(groupText(TG.amina, GROUP.chatId, '/board'));
     await h.send(groupText(TG.amina, GROUP.chatId, '/board', 4711));
-    expect(h.tg.calls).toEqual([]);
+    const hints = h.tg.callsOf('sendMessage');
+    expect(hints.map((c) => [c.payload.text, c.payload.disable_notification, c.payload.message_thread_id])).toEqual([
+      ['Use /board in a department topic.', true, undefined],
+      ['Use /board in a department topic.', true, 4711],
+    ]);
+    expect(edits()).toEqual([]);
+    expect(h.tg.callsOf('deleteMessage')).toHaveLength(2);
   });
 
   it('still refreshes when the command cannot be deleted', async () => {

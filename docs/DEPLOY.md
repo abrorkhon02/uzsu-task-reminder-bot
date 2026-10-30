@@ -166,6 +166,7 @@ Events worth knowing:
 | `board_message_gone` | A board message was deleted; a new one is posted. |
 | `new_task_poll` | One new-task poll finished: `people`, `pinged`, `noPing`, `paused`, `noDepartment`, `seeded`, `announced`, `held` (kept for the quiet hours), `failures`. |
 | `new_task_send_failed` | A new-task message could not be sent; retried at the next poll (code 403, the bot may not post in the topic, is not retried). |
+| `group_answer_failed` | A silent answer to a group command could not be sent. |
 | `person_linked` | A person's Telegram account was linked, by `/start` or by the first matching button press in the group. |
 | `left_unknown_chat` | The bot was added to a group or channel and left it. |
 | `done_comment_failed` | A task was moved by Done but the Linear comment failed. |
@@ -225,7 +226,7 @@ Being in `config/people.json` is the only authorisation: a Telegram user whose u
 Reminders, new-task messages and the boards all live here.
 
 1. Create a Telegram group, turn on Topics, and create one topic per department. Add the executives: a mention only notifies a member of the group.
-2. Add the bot to the group and make it an administrator. The bot must be able to post in every department topic. **Pin messages** is required (the boards are pinned; without it the boards still post, `board_pin_failed` is logged and `npm run smoke` fails). **Delete messages** lets the bot remove `/board` commands; without it they stay in the topic. If the bot cannot post, `reminder_send_failed` or `new_task_send_failed` is logged with code 403 and the message is not retried that day.
+2. Add the bot to the group and make it an administrator. The bot must be able to post in every department topic. **Pin messages** is required (the boards are pinned; without it the boards still post, `board_pin_failed` is logged and `npm run smoke` fails). **Delete messages** lets the bot remove the commands typed in the group (`/pause`, `/resume`, `/tasks`, `/board`, `/help`) and its own timed answers; without it they stay in the topic. If the bot cannot post, `reminder_send_failed` or `new_task_send_failed` is logged with code 403 and the message is not retried that day.
 3. Find the ids and write them into `config/departments.json`: the group's chat id (a negative number, `-100` followed by the number in a `https://t.me/c/<number>/...` link) and each topic's id. Copy a message link from inside a topic: the topic id is the `<topic>` in `https://t.me/c/<number>/<topic>/<message>`, or the `thread` parameter of the link. The General topic has id 1.
 4. Restart the bot (or deploy with the file in place) and run `npm run smoke`. Within a minute of the first poll each topic shows its board.
 

@@ -7,8 +7,9 @@ import type { LinearClient } from './linear/types';
 import { logError, type Logger } from './logger';
 import { actionsComposer } from './bot/actions';
 import type { BotContext } from './bot/context';
-import { boardCommand } from './bot/boardCommand';
+import { groupCommands } from './bot/groupCommands';
 import { groupGuard } from './bot/groupGuard';
+import { createMemberCommands } from './bot/memberCommands';
 import { privateComposer } from './bot/private';
 import { syncCommands, syncDescriptions } from './bot/profile';
 import { MAX_RETRY_ATTEMPTS, MAX_RETRY_DELAY_SECONDS, rateLimitRetry } from './bot/rateLimitRetry';
@@ -111,19 +112,18 @@ export function createApp(options: AppOptions): App {
       })
     : null;
   bot.use(groupGuard(options.logger, options.departments?.chatId));
+  const memberCommandOptions = {
+    ...shared,
+    clock,
+    reminderHour: options.reminderHour,
+    departments: options.departments ?? null,
+  };
+  const members = createMemberCommands(memberCommandOptions);
   if (boards && options.departments) {
-    bot.use(
-      boardCommand({
-        config: options.departments,
-        boards,
-        store: options.store,
-        people: options.people,
-        logger: options.logger,
-      }),
-    );
+    bot.use(groupCommands({ config: options.departments, boards, members, logger: options.logger }));
   }
   bot.use(actionsComposer({ ...shared, clock, departments: options.departments ?? null }));
-  bot.use(privateComposer({ ...shared, clock, reminderHour: options.reminderHour, departments: options.departments ?? null }));
+  bot.use(privateComposer(memberCommandOptions));
   // Any other button press, for example one on a very old message.
   bot.on('callback_query', async (ctx) => {
     await ctx.answerCallbackQuery({ text: toast.stale });
@@ -155,7 +155,7 @@ export function createApp(options: AppOptions): App {
     boards,
     newTasks,
     poll,
-    syncCommands: () => syncCommands(bot.api),
+    syncCommands: () => syncCommands(bot.api, options.departments?.chatId),
     syncDescriptions: () => syncDescriptions(bot.api),
   };
 }

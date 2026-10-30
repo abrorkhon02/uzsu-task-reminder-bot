@@ -62,7 +62,7 @@ Updated 09:05
 - Lines are sorted by due date (overdue first, tasks without a date last). The date is day and month, or "today"; an overdue line starts with a warning sign and keeps its date. Titles are cut at 42 characters at a word boundary. The assignee is the first word of the name in `config/people.json`, else of the Linear name, else (when Linear shows an email as the name) the part of the email before any digit or dot; an email is never shown.
 - At most 12 lines per section, then "and N more in Linear"; fewer when the message would otherwise exceed Telegram's limit.
 - The message is edited only when its content changed (a hash of the text without the footer is stored), so the footer time alone never causes an edit. If the message was deleted, the next poll posts and pins a new one.
-- `/board` in a department topic, from a person listed in `config/people.json`, refreshes that department's board at once and deletes the command message when the bot may. From anyone else it is ignored without an answer. The bot ignores everything else said in the group.
+- `/board` in a department topic, from a person listed in `config/people.json`, refreshes that department's board at once. In a topic that is not a department topic it answers with a short hint. The group commands are described under Commands.
 
 ## Commands
 
@@ -76,9 +76,18 @@ Private chat only. Reminders do not depend on the commands, but `/start` is need
 | `/resume` | Ends the pause early. Also posted in the topic: "▶️ <Name>'s reminders are back." The same line is posted when a pause runs out (by the first of the daily run and the five-minute poll that sees it). |
 | `/help` | Explains the reminders, buttons and commands. |
 
-In a department topic of the group: `/board` (see above).
+In the department group, in any topic including General: `/pause [Nd]`, `/resume`, `/tasks`, `/board` and `/help`, also in the form `/pause@<bot username> 3d`. They act on the sender only:
 
-The command menu of private chats and the bot's profile texts are set at startup.
+- Only people in `config/people.json` may use them (matched by stored Telegram id, else by username ignoring case, which links the person as in private chat). From anyone else the command is ignored without an answer.
+- The command message is deleted at once (when the bot may; a failure is ignored).
+- `/pause` and `/resume` behave as in private chat. The visible "⏸ <Name> paused reminders until <date>." and "▶️ <Name>'s reminders are back." lines are posted in the topic of the sender's department, wherever the command was sent, and stay. The confirmation (with the end date) is a silent answer in the topic of the command that disappears after 30 seconds.
+- `/tasks` lists the sender's own open tasks, the same content as in private chat, silently in the topic of the command, and disappears after 60 seconds.
+- `/help` is a short list of these commands, silent, gone after 60 seconds. `/board` refreshes the board of the topic it was sent in.
+- Every answer is sent with `disable_notification` and in the topic of the command. Answers are removed by an in-memory timer: when the bot restarts within the 30 or 60 seconds, the answer stays in the group and has to be deleted by hand.
+
+The group has its own command menu (the five commands above), set at startup with the chat scope of the department group.
+
+The command menus of private chats and of the group, and the bot's profile texts, are set at startup.
 
 ## Configuration
 
@@ -155,7 +164,7 @@ Tests use a fake Linear client and an offline Telegram stub; network access is b
 | `src/services/reminders.ts` | The daily run: selection, claim-then-send into the department topics, catch-up. |
 | `src/services/boards.ts` | Department boards: grouping, rendering, post, pin, edit. |
 | `src/services/newTasks.ts` | New-task messages: seeding, quiet hours, claim-then-send. |
-| `src/bot/` | Commands, button handlers, group guard. |
+| `src/bot/` | Private commands, group commands (`groupCommands.ts`), the commands both share (`memberCommands.ts`), button handlers, group guard. |
 | `src/domain/dates.ts` | Berlin dates, reminder-day rules, due-date format. |
 | `src/store/` | Persistence port and Prisma implementation. |
 | `prisma/` | Schema and migrations. |

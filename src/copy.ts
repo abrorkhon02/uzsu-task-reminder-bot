@@ -12,6 +12,27 @@ export const TOAST_MAX = 200;
 export const MAX_TASKS_LISTED = 15;
 const MAX_TITLE = 200;
 
+/** The command menu of the department group: the commands that act on the sender. */
+export const groupCommands = [
+  { command: 'pause', description: 'Pause your reminders for a few days' },
+  { command: 'resume', description: 'Switch your reminders back on' },
+  { command: 'tasks', description: 'Your open Linear tasks' },
+  { command: 'board', description: 'Refresh the board of this topic' },
+  { command: 'help', description: 'What the commands do' },
+];
+
+export const groupHelp = [
+  bold('Commands in this group'),
+  'They act on you only, and the answer disappears after a minute.',
+  '/pause: no reminders for 7 days, or 1 to 14 days with /pause 3d',
+  '/resume: end your pause early',
+  '/tasks: your open tasks',
+  '/board: refresh the board of this topic',
+  '/help: this message',
+].join('\n');
+
+export const boardHint = 'Use /board in a department topic.';
+
 export const commands = [
   { command: 'tasks', description: 'Your open Linear tasks, soonest deadline first' },
   { command: 'help', description: 'What this bot does' },
