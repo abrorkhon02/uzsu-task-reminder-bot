@@ -64,7 +64,7 @@ export function welcome(name: string, email: string, reminderHour: number): stri
   return [
     `Hello, ${escapeHtml(name)}. This chat is now connected to your Linear account (${escapeHtml(email)}).`,
     '',
-    `Every day at ${hour}:00 (Berlin time) a message for each of your Linear tasks that is due in ${DAYS_BEFORE} days, due today, or overdue since yesterday is posted in your department's topic of the group, with a mention of you. Group messages are silent, so the bot also pings you here, privately, and only you are notified. The ping has a button that opens the message in the group.`,
+    `Every day at ${hour}:00 (Berlin time) a message for each of your Linear tasks that is due in ${DAYS_BEFORE} days, due today, or past its due date since yesterday is posted in your department's topic of the group, with a mention of you. Group messages are silent, so the bot also pings you here, privately, and only you are notified. The ping has a button that opens the message in the group.`,
     '',
     'Use /tasks to see your open tasks and /help for more.',
   ].join('\n');
@@ -88,7 +88,7 @@ export function help(reminderHour: number, doneStateName: string): string {
   const hour = String(reminderHour).padStart(2, '0');
   return [
     bold('Task reminders'),
-    `Every day at ${hour}:00 (Berlin time) this bot posts one message per Linear task that is due in ${DAYS_BEFORE} days, due today, or overdue since yesterday, in your department's topic of the group, and mentions the person the task is assigned to. New tasks are announced there too.`,
+    `Every day at ${hour}:00 (Berlin time) this bot posts one message per Linear task that is due in ${DAYS_BEFORE} days, due today, or past its due date since yesterday, in your department's topic of the group, and mentions the person the task is assigned to. New tasks are announced there too.`,
     '',
     'The group messages are silent. To notify only the person concerned, the bot sends them a private message with a button that opens the group message (press Start once to receive these).',
     '',
@@ -133,18 +133,21 @@ function groupTaskLink(task: Pick<IssueSnapshot, 'identifier' | 'title' | 'url'>
   return link(task.url, `${task.identifier} ${cutTitle(task.title)}`);
 }
 
+/** The second line of the day-after reminder: a nudge, not a reprimand. */
+const OVERDUE_HINT = 'If not, maybe move the deadline in Linear.';
+
 const KIND_LINE: Record<ReminderKind, string> = {
   BEFORE: `Due in ${DAYS_BEFORE} days`,
   DUE: 'Due today',
-  OVERDUE: 'Overdue since yesterday',
+  OVERDUE: 'Was this one finished?',
   SNOOZE: 'Snoozed from yesterday:',
 };
 
-/** The goose gets louder as the deadline gets closer. */
+/** The goose is loudest on the due day and gentle once the date has passed. */
 const KIND_HONK: Record<ReminderKind, string> = {
   BEFORE: '🪿 Honk.',
   DUE: '🪿 HONK.',
-  OVERDUE: '🪿 HONK HONK.',
+  OVERDUE: '🪿 Honk.',
   SNOOZE: '🪿 Honk.',
 };
 
@@ -166,6 +169,7 @@ export function reminderText(kind: ReminderKind, issue: IssueSnapshot, dueDate: 
     groupTaskLink(issue),
     `Team: ${escapeHtml(oneLine(issue.teamName))}`,
     dueDate ? `Due: ${formatDueDate(dueDate)}` : 'No deadline',
+    ...(kind === 'OVERDUE' ? ['', OVERDUE_HINT] : []),
   ].join('\n');
 }
 

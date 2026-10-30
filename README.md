@@ -10,7 +10,7 @@ Telegram bot that reminds UzSU Germany executives about their Linear task deadli
 - **Daily run.** Every day at 09:00 Europe/Berlin (daylight saving included; the hour is `REMINDER_HOUR`), the bot reads each person's open Linear tasks and posts one message per task when today (Berlin date) is:
   - 3 days before the due date: "Due in 3 days",
   - the due date: "Due today",
-  - 1 day after the due date: "Overdue since yesterday".
+  - 1 day after the due date: "Was this one finished?" with a hint to move the deadline in Linear.
 - **Which tasks.** Assigned to the person, with a due date, and neither completed, canceled, nor in the state named by `DONE_STATE_NAME` (default `In Review`).
 - **No repeats.** A reminder is identified by (person, Linear issue, kind, due date) and recorded before it is sent. Restarts, repeated runs and retries cannot send it twice. When a due date changes, the new date produces its own reminders.
 - **Catch-up.** At startup, if the reminder hour of today has passed and today's run has not completed, the run starts at once. Days missed while the bot was down are not made up. A run with failures (Linear unreachable, Telegram errors) is repeated no sooner than every 10 minutes; reminders already sent are skipped.

@@ -68,7 +68,7 @@ describe('which day sends which reminder', () => {
     const byId = (id: string) => texts().find((t) => t.includes(id))!;
     expect(byId('OPS-1')).toBe('🪿 Honk. Due in 3 days\nAmina\nOPS-1 Book the hall\nTeam: Operations\nDue: Sat 31 Oct');
     expect(byId('OPS-2')).toBe('🪿 HONK. Due today\nAmina\nOPS-2 Pay the invoice\nTeam: Operations\nDue: Wed 28 Oct');
-    expect(byId('OPS-3')).toBe('🪿 HONK HONK. Overdue since yesterday\nAmina\nOPS-3 Send the report\nTeam: Operations\nDue: Tue 27 Oct');
+    expect(byId('OPS-3')).toBe('🪿 Honk. Was this one finished?\nAmina\nOPS-3 Send the report\nTeam: Operations\nDue: Tue 27 Oct\n\nIf not, maybe move the deadline in Linear.');
   });
 
   it.each([
@@ -309,7 +309,7 @@ describe('no reminder is sent twice', () => {
     await h.app.reminders.run(); // OVERDUE
     advanceDays(1);
     await h.app.reminders.run(); // nothing more
-    expect(texts().map((t) => t.split('\n')[0])).toEqual(['🪿 HONK. Due today', '🪿 HONK HONK. Overdue since yesterday']);
+    expect(texts().map((t) => t.split('\n')[0])).toEqual(['🪿 HONK. Due today', '🪿 Honk. Was this one finished?']);
   });
 
   it('treats a changed due date as a new task: its reminders follow the new date', async () => {
