@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ANSWER_LIFETIME_MS, LIST_LIFETIME_MS } from '../../src/bot/groupCommands';
+import { NOTICE_LIFETIME_MS } from '../../src/services/pauses';
 import {
   createHarness,
   GROUP,
@@ -49,7 +50,7 @@ async function pausedUntil(email: string): Promise<Date | null> {
 }
 
 describe('/pause in the group', () => {
-  it('pauses the sender only, answers silently in the same topic, removes the command and the answer, and keeps the lasting line', async () => {
+  it('from another topic: the line in the sender\'s department and a confirmation in the topic of the command, both removed after 20 seconds', async () => {
     const { commandId } = await say(TG.amina, '/pause', GROUP.financeTopic);
 
     expect(await pausedUntil('amina.karimova@example.org')).toEqual(new Date('2026-11-04T08:00:00.000Z'));
@@ -67,12 +68,30 @@ describe('/pause in the group', () => {
     expect(answer!.payload.message_thread_id).toBe(GROUP.financeTopic);
     expect(answer!.payload.disable_notification).toBe(true);
 
-    await vi.advanceTimersByTimeAsync(ANSWER_LIFETIME_MS - 1);
+    expect(ANSWER_LIFETIME_MS).toBe(20 * 1000);
+    expect(NOTICE_LIFETIME_MS).toBe(20 * 1000);
+    await vi.advanceTimersByTimeAsync(20 * 1000 - 1);
     expect(deleted()).toEqual([commandId]);
     await vi.advanceTimersByTimeAsync(1);
-    expect(deleted()).toEqual([commandId, answer!.messageId]);
-    await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
-    expect(deleted()).not.toContain(line!.messageId);
+    expect(deleted().sort()).toEqual([commandId, line!.messageId, answer!.messageId].sort());
+  });
+
+  it('in the topic of the sender\'s department: only the line, no second message saying the same', async () => {
+    const { commandId } = await say(TG.amina, '/pause 3d', GROUP.opsTopic);
+
+    expect(sent().map((c) => plainText(String(c.payload.text)))).toEqual(['⏸ Amina paused reminders until Sat 31 Oct.']);
+    expect(await pausedUntil('amina.karimova@example.org')).toEqual(new Date('2026-10-31T08:00:00.000Z'));
+    await vi.advanceTimersByTimeAsync(20 * 1000);
+    expect(deleted()).toEqual([commandId, sent()[0]!.messageId]);
+  });
+
+  it('for a sender in no department: no line, so the confirmation stays for 20 seconds', async () => {
+    const financeOnly = await createHarness({
+      departments: { chatId: GROUP.chatId, departments: [{ key: 'finance', name: 'Finance', emoji: 'x', topicId: GROUP.financeTopic, members: ['dilnoza@example.org'] }] },
+    });
+    await financeOnly.send(groupText(TG.amina, GROUP.chatId, '/pause', GROUP.financeTopic));
+    const posts = financeOnly.tg.callsOf('sendMessage').filter((c) => c.payload.chat_id === GROUP.chatId);
+    expect(posts.map((c) => String(c.payload.text).slice(0, 26))).toEqual(['Reminders are paused until']);
   });
 
   it('answers in General without a thread, and takes a length with the bot suffix', async () => {
@@ -84,10 +103,12 @@ describe('/pause in the group', () => {
     expect(answer!.payload.disable_notification).toBe(true);
   });
 
-  it('answers a bad length with the usage line and changes nothing', async () => {
-    await say(TG.amina, '/pause 15', GROUP.opsTopic);
+  it('answers a bad length with the usage line, removed after 20 seconds, and changes nothing', async () => {
+    const { commandId } = await say(TG.amina, '/pause 15', GROUP.opsTopic);
     expect(sent().map((c) => c.payload.text)).toEqual(['Use /pause for 7 days, or /pause 3d for 1 to 14 days.']);
     expect(await pausedUntil('amina.karimova@example.org')).toBeNull();
+    await vi.advanceTimersByTimeAsync(20 * 1000);
+    expect(deleted()).toEqual([commandId, sent()[0]!.messageId]);
   });
 
   it('is ignored when addressed to another bot', async () => {
@@ -104,7 +125,7 @@ describe('/pause in the group', () => {
 });
 
 describe('/resume in the group', () => {
-  it('ends only the sender\'s pause, posts the lasting line and answers silently', async () => {
+  it('ends only the sender\'s pause; from another topic the line and a confirmation, both removed after 20 seconds', async () => {
     await say(TG.amina, '/pause', GROUP.opsTopic);
     await say(TG.bek, '/pause', GROUP.opsTopic);
     h.tg.reset();
@@ -120,15 +141,23 @@ describe('/resume in the group', () => {
     expect(answer!.payload).toMatchObject({ text: 'Reminders are back on.', message_thread_id: GROUP.financeTopic, disable_notification: true });
     expect(deleted()).toEqual([commandId]);
     h.tg.reset();
-    await vi.advanceTimersByTimeAsync(ANSWER_LIFETIME_MS);
-    // The two earlier /pause answers go as well; the lasting line does not.
+    await vi.advanceTimersByTimeAsync(20 * 1000);
     expect(deleted()).toContain(answer!.messageId);
-    expect(deleted()).not.toContain(line!.messageId);
+    expect(deleted()).toContain(line!.messageId);
+  });
+
+  it('in the topic of the sender\'s department: only the line', async () => {
+    await say(TG.amina, '/pause', GROUP.opsTopic);
+    h.tg.reset();
+    await say(TG.amina, '/resume', GROUP.opsTopic);
+    expect(sent().map((c) => plainText(String(c.payload.text)))).toEqual(["▶️ Amina's reminders are back."]);
   });
 
   it('says so when nothing is paused, without a line in the topic', async () => {
-    await say(TG.amina, '/resume', GROUP.opsTopic);
+    const { commandId } = await say(TG.amina, '/resume', GROUP.opsTopic);
     expect(sent().map((c) => c.payload.text)).toEqual(['Reminders are not paused.']);
+    await vi.advanceTimersByTimeAsync(20 * 1000);
+    expect(deleted()).toEqual([commandId, sent()[0]!.messageId]);
   });
 });
 
@@ -172,7 +201,48 @@ describe('/help in the group', () => {
   });
 });
 
+describe('the lines of a pause', () => {
+  it('sent from a private chat are removed after 20 seconds too, while the private confirmation stays', async () => {
+    await h.send(privateText(TG.amina, '/pause'));
+    const line = sent()[0]!;
+    expect(String(line.payload.text)).toContain('paused reminders until Wed 4 Nov');
+    await vi.advanceTimersByTimeAsync(20 * 1000 - 1);
+    expect(deleted()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(deleted()).toEqual([line.messageId]);
+    expect(h.tg.lastTextTo(TG.amina.id)).toContain('Reminders are paused until Wed 4 Nov');
+
+    h.tg.reset();
+    await h.send(privateText(TG.amina, '/resume'));
+    const back = sent()[0]!;
+    await vi.advanceTimersByTimeAsync(20 * 1000);
+    expect(deleted()).toEqual([back.messageId]);
+  });
+
+  it('at the end of a pause are removed after 20 seconds', async () => {
+    await h.send(privateText(TG.amina, '/pause 1'));
+    await vi.advanceTimersByTimeAsync(20 * 1000);
+    h.tg.reset();
+    h.now.value = new Date('2026-10-29T08:00:00.000Z');
+    await h.app.reminders.run();
+    const back = sent()[0]!;
+    expect(plainText(String(back.payload.text))).toBe("▶️ Amina's reminders are back.");
+    await vi.advanceTimersByTimeAsync(20 * 1000);
+    expect(deleted()).toEqual([back.messageId]);
+  });
+});
+
 describe('/board in the group', () => {
+  it('outside a department topic: a hint that is removed after 20 seconds', async () => {
+    const { commandId } = await say(TG.amina, '/board', 4711);
+    const [hint] = sent();
+    expect(hint!.payload).toMatchObject({ text: 'Use /board in a department topic.', message_thread_id: 4711, disable_notification: true });
+    await vi.advanceTimersByTimeAsync(20 * 1000 - 1);
+    expect(deleted()).toEqual([commandId]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(deleted()).toEqual([commandId, hint!.messageId]);
+  });
+
   it('still refreshes the board of its topic and removes the command, with no answer', async () => {
     h.linear.setIssue(makeIssue({ id: 'a1', identifier: 'OPS-1', title: 'Book the hall', assigneeId: LINEAR_IDS.amina, state: STATES.todo }));
     await h.app.poll();

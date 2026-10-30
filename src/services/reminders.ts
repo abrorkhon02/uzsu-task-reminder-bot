@@ -42,7 +42,7 @@ export interface RunSummary {
 export interface ReminderServiceOptions {
   store: Store;
   linear: LinearClient;
-  api: Pick<Api, 'sendMessage'>;
+  api: Pick<Api, 'sendMessage' | 'deleteMessage'>;
   people: PeopleDirectory;
   logger: Logger;
   clock: Clock;

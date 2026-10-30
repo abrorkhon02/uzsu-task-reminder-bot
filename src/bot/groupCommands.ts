@@ -4,10 +4,10 @@ import * as copy from '../copy';
 import { logError, type Logger } from '../logger';
 import type { BoardService } from '../services/boards';
 import type { BotContext, Member } from './context';
-import type { MemberCommands } from './memberCommands';
+import type { MemberCommands, Outcome } from './memberCommands';
 
 /** How long a short answer stays in the group. */
-export const ANSWER_LIFETIME_MS = 30 * 1000;
+export const ANSWER_LIFETIME_MS = 20 * 1000;
 /** How long a task list or the help stays in the group. */
 export const LIST_LIFETIME_MS = 60 * 1000;
 
@@ -74,8 +74,20 @@ export function groupCommands(options: GroupCommandOptions): Composer<BotContext
     });
   }
 
-  command('pause', async (ctx, member) => answer(ctx, await members.pause(ctx, member, typeof ctx.match === 'string' ? ctx.match : ''), ANSWER_LIFETIME_MS));
-  command('resume', async (ctx, member) => answer(ctx, await members.resume(ctx, member), ANSWER_LIFETIME_MS));
+  /**
+   * The answer to /pause or /resume. When the ⏸ or ▶️ line went to the topic of the
+   * command it says the same, so no answer is added; from another topic, or
+   * when there was no line, the answer is kept.
+   */
+  async function answerPauseCommand(ctx: BotContext, outcome: Outcome): Promise<void> {
+    if (outcome.lineTopic !== null && outcome.lineTopic === ctx.message?.message_thread_id) return;
+    await answer(ctx, outcome.answer, ANSWER_LIFETIME_MS);
+  }
+
+  command('pause', async (ctx, member) =>
+    answerPauseCommand(ctx, await members.pause(ctx, member, typeof ctx.match === 'string' ? ctx.match : '')),
+  );
+  command('resume', async (ctx, member) => answerPauseCommand(ctx, await members.resume(ctx, member)));
   command('tasks', async (ctx, member) => answer(ctx, await members.tasks(member), LIST_LIFETIME_MS));
   command('help', async (ctx) => answer(ctx, copy.groupHelp, LIST_LIFETIME_MS));
   command('board', async (ctx) => {

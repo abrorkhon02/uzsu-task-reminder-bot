@@ -5,9 +5,12 @@ import type { PersonRecord } from '../domain/types';
 import { logError, type Logger } from '../logger';
 import type { Store } from '../store/types';
 
+/** How long the pause and resume lines stay in the topic. */
+export const NOTICE_LIFETIME_MS = 20 * 1000;
+
 export interface PauseDeps {
   store: Store;
-  api: Pick<Api, 'sendMessage'>;
+  api: Pick<Api, 'sendMessage' | 'deleteMessage'>;
   departments: DepartmentsConfig | null;
   logger: Logger;
 }
@@ -23,17 +26,26 @@ export function mentionOf(person: PersonRecord, entry: PersonEntry): string {
 }
 
 /**
- * Posts a line in the topic of the person's department, silently. A person in
- * no department has no topic and nothing is posted. A failure is logged, never
- * thrown: the pause itself stands.
+ * Posts a line in the topic of the person's department, silently, and removes
+ * it after NOTICE_LIFETIME_MS by an in-memory timer (a restart in between
+ * leaves it in the topic). A person in no department has no topic and
+ * nothing is posted. A failure is logged, never thrown: the pause itself
+ * stands. Returns the topic the line went to, or null when there is none.
  */
-export async function postInTopic(deps: PauseDeps, entry: PersonEntry, text: string): Promise<void> {
+export async function postInTopic(deps: PauseDeps, entry: PersonEntry, text: string): Promise<number | null> {
   const department = deps.departments ? departmentOf(deps.departments, entry.linearEmail) : undefined;
-  if (!deps.departments || !department) return;
+  if (!deps.departments || !department) return null;
+  const chatId = deps.departments.chatId;
   try {
-    await deps.api.sendMessage(deps.departments.chatId, text, { message_thread_id: department.topicId, disable_notification: true });
+    const sent = await deps.api.sendMessage(chatId, text, { message_thread_id: department.topicId, disable_notification: true });
+    const timer = setTimeout(() => {
+      deps.api.deleteMessage(chatId, sent.message_id).catch(() => undefined);
+    }, NOTICE_LIFETIME_MS);
+    timer.unref();
+    return department.topicId;
   } catch (error) {
     logError(deps.logger, error, 'pause_post_failed');
+    return null;
   }
 }
 

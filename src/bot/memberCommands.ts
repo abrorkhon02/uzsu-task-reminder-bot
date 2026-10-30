@@ -24,6 +24,12 @@ export interface MemberCommandOptions {
   departments: DepartmentsConfig | null;
 }
 
+/** The answer to /pause or /resume, and the topic the lasting ⏸ or ▶️ line went to (null when none was posted). */
+export interface Outcome {
+  answer: string;
+  lineTopic: number | null;
+}
+
 /** The sender as a member, or why not, with the line a private chat answers. */
 export type Connected =
   | { ok: true; member: Member; fresh: boolean }
@@ -80,26 +86,26 @@ export function createMemberCommands(options: MemberCommandOptions) {
   const pauseDeps = (ctx: BotContext) => ({ store, api: ctx.api, departments, logger });
 
   /** Pauses the member's reminders; `arg` is the text after the command. Returns the answer. */
-  async function pause(ctx: BotContext, member: Member, arg: string): Promise<string> {
+  async function pause(ctx: BotContext, member: Member, arg: string): Promise<Outcome> {
     const { person, entry } = member;
     const text = arg.trim();
     const parsed = text === '' ? 7 : /^(\d{1,2})d?$/i.exec(text)?.[1];
     const days = Number(parsed);
     if (parsed === undefined || !Number.isInteger(days) || days < MIN_PAUSE_DAYS || days > MAX_PAUSE_DAYS) {
-      return copy.pauseUsage;
+      return { answer: copy.pauseUsage, lineTopic: null };
     }
     // The pause ends at the reminder hour on the end date, Berlin time.
     const endDate = addDays(berlinDate(clock()), days);
     await store.setPause(person.id, berlinInstant(endDate, reminderHour));
-    await postInTopic(pauseDeps(ctx), entry, copy.pausedPost(mentionOf(person, entry), endDate));
-    return copy.pauseConfirmed(endDate, reminderHour);
+    const lineTopic = await postInTopic(pauseDeps(ctx), entry, copy.pausedPost(mentionOf(person, entry), endDate));
+    return { answer: copy.pauseConfirmed(endDate, reminderHour), lineTopic };
   }
 
-  async function resume(ctx: BotContext, member: Member): Promise<string> {
+  async function resume(ctx: BotContext, member: Member): Promise<Outcome> {
     const { person, entry } = member;
-    if (!(await store.clearPause(person.id))) return copy.notPaused;
-    await postInTopic(pauseDeps(ctx), entry, copy.resumedPost(mentionOf(person, entry)));
-    return copy.resumeConfirmed;
+    if (!(await store.clearPause(person.id))) return { answer: copy.notPaused, lineTopic: null };
+    const lineTopic = await postInTopic(pauseDeps(ctx), entry, copy.resumedPost(mentionOf(person, entry)));
+    return { answer: copy.resumeConfirmed, lineTopic };
   }
 
   /** The member's open tasks, soonest deadline first. */

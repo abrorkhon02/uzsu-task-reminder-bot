@@ -72,7 +72,7 @@ Private chat only. Reminders do not depend on the commands, but `/start` is need
 |---|---|
 | `/start` | Links the Telegram account to the person's entry (also done by the first button press in the group). Executives press it once: without it the bot has no private chat with them and cannot send the ping. |
 | `/tasks` | Lists the person's open tasks, soonest deadline first (at most 15, each linking to Linear), then tasks without a deadline. |
-| `/pause` | No reminders, no snooze reminders and no new-task messages for 7 days; `/pause 3d` for 1 to 14 days (the `d` is optional). The pause ends at the reminder hour on the end date, Berlin time. The person is linked on use, as with `/start`. The bot posts "⏸ <Name> paused reminders until <date>." in the person's department topic and confirms with the end date in private. Boards are unaffected. New tasks assigned during a pause are announced after it, within the quiet hours. |
+| `/pause` | No reminders, no snooze reminders and no new-task messages for 7 days; `/pause 3d` for 1 to 14 days (the `d` is optional). The pause ends at the reminder hour on the end date, Berlin time. The person is linked on use, as with `/start`. The bot posts "⏸ <Name> paused reminders until <date>." in the person's department topic (removed after 20 seconds) and confirms with the end date in private. Boards are unaffected. New tasks assigned during a pause are announced after it, within the quiet hours. |
 | `/resume` | Ends the pause early. Also posted in the topic: "▶️ <Name>'s reminders are back." The same line is posted when a pause runs out (by the first of the daily run and the five-minute poll that sees it). |
 | `/help` | Explains the reminders, buttons and commands. |
 
@@ -80,10 +80,10 @@ In the department group, in any topic including General: `/pause [Nd]`, `/resume
 
 - Only people in `config/people.json` may use them (matched by stored Telegram id, else by username ignoring case, which links the person as in private chat). From anyone else the command is ignored without an answer.
 - The command message is deleted at once (when the bot may; a failure is ignored).
-- `/pause` and `/resume` behave as in private chat. The visible "⏸ <Name> paused reminders until <date>." and "▶️ <Name>'s reminders are back." lines are posted in the topic of the sender's department, wherever the command was sent, and stay. The confirmation (with the end date) is a silent answer in the topic of the command that disappears after 30 seconds.
+- `/pause` and `/resume` behave as in private chat. The visible "⏸ <Name> paused reminders until <date>." and "▶️ <Name>'s reminders are back." lines are posted in the topic of the sender's department, wherever the command was sent, and are removed after 20 seconds. When the command was sent in that same topic, the line is the only message. When it was sent in another topic (or the sender has no department topic), a silent confirmation with the end date is answered there and removed after 20 seconds as well.
 - `/tasks` lists the sender's own open tasks, the same content as in private chat, silently in the topic of the command, and disappears after 60 seconds.
-- `/help` is a short list of these commands, silent, gone after 60 seconds. `/board` refreshes the board of the topic it was sent in.
-- Every answer is sent with `disable_notification` and in the topic of the command. Answers are removed by an in-memory timer: when the bot restarts within the 30 or 60 seconds, the answer stays in the group and has to be deleted by hand.
+- `/help` is a short list of these commands, silent, gone after 60 seconds. Short answers (the `/board` hint, a bad `/pause` length, "not paused") are removed after 20 seconds. `/board` refreshes the board of the topic it was sent in.
+- Every answer is sent with `disable_notification` and in the topic of the command. Answers and the pause and resume lines are removed by an in-memory timer: when the bot restarts within the 20 or 60 seconds, the message stays in the group and has to be deleted by hand.
 
 The group has its own command menu (the five commands above), set at startup with the chat scope of the department group.
 

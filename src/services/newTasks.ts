@@ -15,7 +15,7 @@ import { loadRoster, type RosterMember } from './roster';
 export interface NewTaskServiceOptions {
   store: Store;
   linear: LinearClient;
-  api: Pick<Api, 'sendMessage'>;
+  api: Pick<Api, 'sendMessage' | 'deleteMessage'>;
   people: PeopleDirectory;
   logger: Logger;
   clock: Clock;

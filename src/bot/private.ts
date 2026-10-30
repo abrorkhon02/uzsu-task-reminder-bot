@@ -44,7 +44,7 @@ export function privateComposer(options: PrivateOptions): Composer<BotContext> {
       await ctx.reply(connected.text);
       return;
     }
-    await ctx.reply(await commandsFor.pause(ctx, connected.member, ctx.match));
+    await ctx.reply((await commandsFor.pause(ctx, connected.member, ctx.match)).answer);
   });
 
   priv.command('resume', async (ctx) => {
@@ -53,7 +53,7 @@ export function privateComposer(options: PrivateOptions): Composer<BotContext> {
       await ctx.reply(connected.text);
       return;
     }
-    await ctx.reply(await commandsFor.resume(ctx, connected.member));
+    await ctx.reply((await commandsFor.resume(ctx, connected.member)).answer);
   });
 
   priv.command('help', async (ctx) => {
