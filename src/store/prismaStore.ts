@@ -8,6 +8,7 @@ import type {
   NewPerson,
   NewReminder,
   PersonRecord,
+  PingRecord,
   ReminderRecord,
   SnoozeRecord,
 } from '../domain/types';
@@ -43,6 +44,16 @@ function toReminder(row: ReminderRow): ReminderRecord {
     claimedAt: row.claimedAt,
     sentAt: row.sentAt,
     messageId: row.messageId,
+  };
+}
+
+function toPing(row: Prisma.PingGetPayload<object>): PingRecord {
+  return {
+    groupChatId: Number(row.groupChatId),
+    groupMessageId: row.groupMessageId,
+    chatId: Number(row.chatId),
+    messageId: row.messageId,
+    sentAt: row.sentAt,
   };
 }
 
@@ -111,6 +122,33 @@ export class PrismaStore implements Store {
       data: { pausedUntil: null },
     });
     return result.count > 0;
+  }
+
+  async recordPing(record: PingRecord): Promise<void> {
+    const data = {
+      chatId: BigInt(record.chatId),
+      messageId: record.messageId,
+      sentAt: record.sentAt,
+    };
+    await this.prisma.ping.upsert({
+      where: { groupChatId_groupMessageId: { groupChatId: BigInt(record.groupChatId), groupMessageId: record.groupMessageId } },
+      create: { groupChatId: BigInt(record.groupChatId), groupMessageId: record.groupMessageId, ...data },
+      update: data,
+    });
+  }
+
+  async takePing(groupChatId: number, groupMessageId: number): Promise<PingRecord | null> {
+    const where = { groupChatId: BigInt(groupChatId), groupMessageId };
+    const row = await this.prisma.ping.findUnique({ where: { groupChatId_groupMessageId: where } });
+    if (!row) return null;
+    // Only the caller whose delete removes the row gets the ping.
+    const result = await this.prisma.ping.deleteMany({ where });
+    return result.count > 0 ? toPing(row) : null;
+  }
+
+  async listPingsSentBefore(cutoff: Date): Promise<PingRecord[]> {
+    const rows = await this.prisma.ping.findMany({ where: { sentAt: { lt: cutoff } }, orderBy: { sentAt: 'asc' } });
+    return rows.map(toPing);
   }
 
   async scheduleSnooze(personId: string, issueId: string, sendOn: IsoDate): Promise<void> {

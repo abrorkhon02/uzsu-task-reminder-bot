@@ -7,6 +7,7 @@ import { KeyedLock } from '../keyedLock';
 import type { LinearClient, LinearIssue } from '../linear/types';
 import { logError, type Logger } from '../logger';
 import { isOpen, snapshotOf } from '../services/issues';
+import { dismissPing } from '../services/pings';
 import { PersonConflictError, type Store } from '../store/types';
 import type { BotContext } from './context';
 import { DONE_PREFIX, GOT_IT_PREFIX, SNOOZE_PREFIX, STOP_PREFIX } from './keyboards';
@@ -80,6 +81,12 @@ export function actionsComposer(options: ActionOptions): Composer<BotContext> {
     return false;
   }
 
+  /** The private ping that belongs to a group message goes when its person has handled the message. */
+  async function dismiss(ctx: BotContext, where: Target): Promise<void> {
+    if (where.isPrivate) return;
+    await dismissPing({ api: ctx.api, logger, store }, where.chatId, where.messageId);
+  }
+
   async function edit(ctx: BotContext, where: Target, text: string): Promise<void> {
     try {
       // Without reply_markup Telegram removes the inline keyboard.
@@ -149,6 +156,7 @@ export function actionsComposer(options: ActionOptions): Composer<BotContext> {
       logError(logger, error, 'done_mute_failed');
     });
     await edit(ctx, where, copy.doneText(snapshotOf(issue), stateName));
+    await dismiss(ctx, where);
     await ctx.answerCallbackQuery({ text: alreadyDone ? copy.toast.alreadyDone : copy.toast.done });
   }
 
@@ -187,6 +195,7 @@ export function actionsComposer(options: ActionOptions): Composer<BotContext> {
     if (!found) return;
     await store.muteIssue(found.owner.id, issueId, 'STOPPED');
     await edit(ctx, where, copy.stoppedText(found.snapshot));
+    await dismiss(ctx, where);
     await ctx.answerCallbackQuery({ text: copy.toast.stopped });
   });
 
@@ -206,6 +215,7 @@ export function actionsComposer(options: ActionOptions): Composer<BotContext> {
       logError(logger, error, 'got_it_fetch_failed');
     }
     await edit(ctx, where, copy.ackText(found.name, found.snapshot, dueDate));
+    await dismiss(ctx, where);
     await ctx.answerCallbackQuery({ text: copy.toast.acknowledged });
   });
 
@@ -218,6 +228,7 @@ export function actionsComposer(options: ActionOptions): Composer<BotContext> {
     if (!found) return;
     await store.scheduleSnooze(found.owner.id, issueId, addDays(berlinDate(clock()), 1));
     await edit(ctx, where, copy.snoozedText(found.name, found.snapshot));
+    await dismiss(ctx, where);
     await ctx.answerCallbackQuery({ text: copy.toast.snoozed });
   });
 

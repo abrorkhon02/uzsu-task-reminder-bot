@@ -119,6 +119,8 @@ Migrations are additive after the first deployment: the init migration is never 
 
 `20261101120000_snooze_pause_pinned` adds the `SNOOZE` value to the `ReminderKind` enum, the `snoozes` table (one-off reminders of the Tomorrow button), the nullable `people.paused_until` (`/pause`) and `department_boards.pinned`. It is additive and changes no existing row. Existing boards get `pinned = false`: the first poll after the restart pins each board once, or hits Telegram's "already pinned" answer, which counts as pinned, and sets the flag. A pause that is stored survives restarts; the expiry is announced by the first run or poll after its time. Deploy order: `migrate deploy`, then `pm2 restart`.
 
+`20261102120000_ping_cleanup` adds the `pings` table: the private ping of each silent group reminder, stored against the group message (group chat id and message id) with the ping's chat id, message id and send time. It lets the ping be deleted when the assignee handles the reminder and at the end of its Berlin day, across restarts. Additive; existing rows are untouched. Pings sent before the deployment are not in the table and stay in the private chats. Deploy order: `migrate deploy`, then `pm2 restart`.
+
 ## 3. Start and update with PM2
 
 First start:
@@ -161,6 +163,9 @@ Events worth knowing:
 | `board_sync_failed` | One department's board could not be posted or edited; retried at the next poll. |
 | `board_pin_failed` | A board could not be pinned (the bot lacks "Pin messages"). It is stored unpinned and the pin is retried silently at every poll, so this line repeats until the right is granted. |
 | `snooze_failed` | A snoozed reminder could not be recorded or sent; it stays scheduled and the run is repeated after 10 minutes. |
+| `ping_record_failed` | A sent ping could not be stored, so it will not be deleted automatically. |
+| `ping_delete_failed` | A ping could not be deleted (already gone, or older than 48 hours); the record is removed and nothing is retried. |
+| `ping_cleanup` | The end-of-day cleanup removed pings: `deleted`, `dropped` (older than Telegram's 48 hours), `failed`. |
 | `ping_failed` | A private ping could not be sent (typically 403: the person blocked the bot or never started it). Logged with the error code only, never retried; the group post and its dedup are unaffected. |
 | `pause_post_failed` | The pause or resume line could not be posted in the topic; the pause itself stands. |
 | `board_message_gone` | A board message was deleted; a new one is posted. |

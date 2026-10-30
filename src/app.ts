@@ -15,6 +15,7 @@ import { syncCommands, syncDescriptions } from './bot/profile';
 import { MAX_RETRY_ATTEMPTS, MAX_RETRY_DELAY_SECONDS, rateLimitRetry } from './bot/rateLimitRetry';
 import { BoardService } from './services/boards';
 import { NewTaskService } from './services/newTasks';
+import { PingCleanup } from './services/pings';
 import { ReminderService } from './services/reminders';
 import type { Store } from './store/types';
 import { realSleep, type Sleep } from './text';
@@ -47,6 +48,8 @@ export interface App {
   /** Null when config/departments.json is absent. */
   boards: BoardService | null;
   newTasks: NewTaskService;
+  /** Deletes the private pings left at the end of their day. */
+  pings: PingCleanup;
   /** One poll: the department boards, then the new-task messages. Joins a queue, so polls never overlap. */
   poll: () => Promise<void>;
   /** Sets the command menu where it differs from copy.ts. */
@@ -138,11 +141,14 @@ export function createApp(options: AppOptions): App {
   });
   const newTasks = new NewTaskService({ ...shared, api: bot.api, clock, departments: options.departments ?? null });
 
+  const pings = new PingCleanup({ store: options.store, api: bot.api, logger: options.logger, clock });
+
   let polling: Promise<unknown> = Promise.resolve();
   const poll = (): Promise<void> => {
     const run = async (): Promise<void> => {
       if (boards) await boards.refreshAll().catch((error: unknown) => logError(options.logger, error, 'board_poll_failed'));
       await newTasks.run().catch((error: unknown) => logError(options.logger, error, 'new_task_poll_failed'));
+      await pings.run().catch((error: unknown) => logError(options.logger, error, 'ping_cleanup_failed'));
     };
     const result = polling.then(run);
     polling = result.catch(() => undefined);
@@ -154,6 +160,7 @@ export function createApp(options: AppOptions): App {
     reminders,
     boards,
     newTasks,
+    pings,
     poll,
     syncCommands: () => syncCommands(bot.api, options.departments?.chatId),
     syncDescriptions: () => syncDescriptions(bot.api),

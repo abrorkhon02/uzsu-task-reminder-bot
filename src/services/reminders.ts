@@ -243,7 +243,7 @@ export class ReminderService {
     });
     // Group messages are silent; the person is pinged privately. Whatever happens to the ping, the reminder stands.
     const ping = await pingPrivately(
-      { api, logger },
+      { api, logger, store, now: this.options.clock() },
       person,
       { kind: 'reminder', departmentName: department.name, issue: snapshot },
       { chatId, topicId: department.topicId, messageId },

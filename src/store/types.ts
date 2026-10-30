@@ -6,6 +6,7 @@ import type {
   NewPerson,
   NewReminder,
   PersonRecord,
+  PingRecord,
   ReminderRecord,
   SnoozeRecord,
 } from '../domain/types';
@@ -56,6 +57,13 @@ export interface Store {
   releaseReminder(id: string): Promise<void>;
   /** The newest delivered reminder to a person about an issue, or null. */
   findLatestReminder(personId: string, issueId: string): Promise<ReminderRecord | null>;
+
+  /** Remembers the private ping that belongs to a group message. */
+  recordPing(record: PingRecord): Promise<void>;
+  /** Removes and returns the ping of a group message; null when there is none (or another caller took it). */
+  takePing(groupChatId: number, groupMessageId: number): Promise<PingRecord | null>;
+  /** The pings sent before an instant, oldest first. */
+  listPingsSentBefore(cutoff: Date): Promise<PingRecord[]>;
 
   /** Schedules a one-off reminder for a Berlin date; a second one for the same issue replaces the first. */
   scheduleSnooze(personId: string, issueId: string, sendOn: IsoDate): Promise<void>;

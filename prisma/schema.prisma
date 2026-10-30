@@ -15,6 +15,9 @@
 // - SeenIssue: an issue the bot has already seen assigned to a person, so a
 //   new assignment is announced once. Rows without a snapshot were recorded
 //   silently when the person was seeded.
+// - Ping: the private message that goes with a silent group reminder, kept
+//   against the group message so it can be deleted when the person handles
+//   the reminder, or at the end of its Berlin day.
 // - DepartmentBoard: the Telegram message that holds a department's board,
 //   and whether it is pinned yet.
 
@@ -127,6 +130,20 @@ model Snooze {
 
   @@id([personId, issueId])
   @@map("snoozes")
+}
+
+model Ping {
+  // The group message the ping belongs to.
+  groupChatId    BigInt   @map("group_chat_id")
+  groupMessageId Int      @map("group_message_id")
+  // The private message itself.
+  chatId         BigInt   @map("chat_id")
+  messageId      Int      @map("message_id")
+  sentAt         DateTime @map("sent_at") @db.Timestamptz(3)
+
+  @@id([groupChatId, groupMessageId])
+  @@index([sentAt])
+  @@map("pings")
 }
 
 model DepartmentBoard {

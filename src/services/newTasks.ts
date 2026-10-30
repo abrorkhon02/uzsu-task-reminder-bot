@@ -150,7 +150,7 @@ export class NewTaskService {
       });
       // Group messages are silent; the person is pinged privately. Whatever happens to the ping, the announcement stands.
       const ping = await pingPrivately(
-        { api, logger },
+        { api, logger, store, now: this.options.clock() },
         person,
         { kind: 'new task', departmentName: department.name, issue: snapshot },
         { chatId, topicId: department.topicId, messageId: sent.message_id },

@@ -5,6 +5,7 @@ import type {
   NewPerson,
   NewReminder,
   PersonRecord,
+  PingRecord,
   ReminderRecord,
   SnoozeRecord,
 } from '../../src/domain/types';
@@ -21,6 +22,8 @@ export class MemoryStore implements Store {
   readonly boards = new Map<string, BoardRecord>();
   /** Person id of each announcement, by "chat:message". */
   readonly announced = new Map<string, string>();
+  /** Pings by "group chat:group message". */
+  readonly pings = new Map<string, PingRecord>();
   /** Snoozes by "person:issue". */
   readonly snoozes = new Map<string, SnoozeRecord>();
 
@@ -82,6 +85,24 @@ export class MemoryStore implements Store {
     if (expected && person.pausedUntil.getTime() !== expected.getTime()) return Promise.resolve(false);
     person.pausedUntil = null;
     return Promise.resolve(true);
+  }
+
+  recordPing(record: PingRecord): Promise<void> {
+    this.pings.set(`${record.groupChatId}:${record.groupMessageId}`, { ...record });
+    return Promise.resolve();
+  }
+
+  takePing(groupChatId: number, groupMessageId: number): Promise<PingRecord | null> {
+    const key = `${groupChatId}:${groupMessageId}`;
+    const ping = this.pings.get(key) ?? null;
+    this.pings.delete(key);
+    return Promise.resolve(ping);
+  }
+
+  listPingsSentBefore(cutoff: Date): Promise<PingRecord[]> {
+    return Promise.resolve(
+      [...this.pings.values()].filter((p) => p.sentAt < cutoff).sort((a, b) => a.sentAt.getTime() - b.sentAt.getTime()),
+    );
   }
 
   scheduleSnooze(personId: string, issueId: string, sendOn: string): Promise<void> {
