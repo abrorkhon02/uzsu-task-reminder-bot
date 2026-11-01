@@ -492,6 +492,25 @@ describe('at most one live honk for a person and a task', () => {
     expect((await h.store.listAllLiveHonks()).map((honk) => honk.messageId)).toEqual([7002]);
     expect(groupDeletes()).toEqual([7001]);
   });
+
+  it('keeps the newest honk when two arrive out of order, so a sweep agrees with the record', async () => {
+    const base = {
+      chatId: GROUP.chatId,
+      personId: await aminaId(),
+      issueId: 'i1',
+      kind: 'DUE' as const,
+      identifier: 'OPS-1',
+      title: 'Book the hall',
+      url: 'https://linear.app/example/issue/OPS-1',
+      postedAt: new Date('2026-10-28T08:00:00.000Z'),
+    };
+
+    await h.app.honks.record({ ...base, messageId: 7002 });
+    await h.app.honks.record({ ...base, messageId: 7001 });
+
+    expect((await h.store.listAllLiveHonks()).map((honk) => honk.messageId)).toEqual([7002]);
+    expect(groupDeletes()).toEqual([7001]);
+  });
 });
 
 describe('a handled honk that Telegram will not delete', () => {

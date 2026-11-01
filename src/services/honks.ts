@@ -97,10 +97,8 @@ export class HonkService {
 
   private async recordAndReplace(honk: Omit<HonkRecord, 'state' | 'removeAfter'>): Promise<void> {
     const { store } = this.options;
-    const older = await store.listLiveHonks(honk.personId, honk.issueId);
     await store.recordHonk(honk);
-    for (const previous of older) {
-      if (previous.chatId === honk.chatId && previous.messageId === honk.messageId) continue;
+    for (const previous of supersededHonks(await store.listLiveHonks(honk.personId, honk.issueId))) {
       await this.remove(previous, 'replaced');
     }
   }
