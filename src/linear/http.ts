@@ -46,6 +46,8 @@ const ISSUE_FIELDS = `
   team { id name }
   state { id name type }
   assignee { id name email }
+  trashed
+  archivedAt
 `;
 
 /**
@@ -248,7 +250,8 @@ export class HttpLinearClient implements LinearClient {
       return { kind: 'failed', error: new LinearError(`Linear answered HTTP ${response.status}`, code) };
     }
     if (body?.errors && body.errors.length > 0) {
-      const notFound = codes.some((c) => c === 'INVALID_INPUT' || c === 'NOT_FOUND') && /not found/i.test(firstMessage(body));
+      // A missing id is answered with HTTP 200, data null and this error.
+      const notFound = codes.includes('INPUT_ERROR') && /^entity not found/i.test(firstMessage(body));
       return {
         kind: 'failed',
         error: new LinearError('Linear returned GraphQL errors', notFound ? 'NOT_FOUND' : (codes[0] || 'GRAPHQL')),
@@ -329,5 +332,7 @@ function parseIssue(value: unknown): LinearIssue | null {
     assigneeId: str(assignee?.id),
     assigneeName: str(assignee?.name),
     assigneeEmail: str(assignee?.email),
+    trashed: node.trashed === true,
+    archivedAt: str(node.archivedAt),
   };
 }

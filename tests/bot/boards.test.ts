@@ -116,6 +116,15 @@ describe('the first board', () => {
     );
   });
 
+  it('leaves out tasks deleted or archived in Linear', async () => {
+    put({ id: 'i5', identifier: 'OPS-5', title: 'Deleted task', state: progress, trashed: true, archivedAt: '2026-10-28T07:00:00.000Z' });
+    put({ id: 'i6', identifier: 'OPS-6', title: 'Archived task', state: todo, archivedAt: '2026-10-20T07:00:00.000Z' });
+    await h.app.poll();
+    expect(boardOf(GROUP.opsTopic)).toContain('OPERATIONS · 3 open');
+    expect(boardOf(GROUP.opsTopic)).not.toContain('Deleted task');
+    expect(boardOf(GROUP.opsTopic)).not.toContain('Archived task');
+  });
+
   it('says so when a department has nothing open', async () => {
     const empty = await createHarness({ departments: DEPARTMENTS_CONFIG });
     await empty.app.poll();

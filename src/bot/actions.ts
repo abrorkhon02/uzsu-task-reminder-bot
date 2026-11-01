@@ -6,7 +6,7 @@ import type { IssueSnapshot, PersonRecord } from '../domain/types';
 import { KeyedLock } from '../keyedLock';
 import type { LinearClient, LinearIssue } from '../linear/types';
 import { logError, type Logger } from '../logger';
-import { isOpen, snapshotOf } from '../services/issues';
+import { isOpen, isRemoved, snapshotOf } from '../services/issues';
 import { HANDLED_LIFETIME_MS } from '../services/honks';
 import { dismissPing } from '../services/pings';
 import { PersonConflictError, type Store } from '../store/types';
@@ -117,7 +117,7 @@ export function actionsComposer(options: ActionOptions): Composer<BotContext> {
       await ctx.answerCallbackQuery({ text: copy.toast.linearFailed });
       return;
     }
-    if (!issue) {
+    if (!issue || isRemoved(issue)) {
       await ctx.answerCallbackQuery({ text: copy.toast.issueGone });
       return;
     }

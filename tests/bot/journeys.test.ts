@@ -384,6 +384,15 @@ describe('Done', () => {
     expect(h.linear.writes).toEqual([]);
   });
 
+  it('says so when the task was deleted in Linear, which still returns it trashed', async () => {
+    const message = await remindedAmina();
+    h.linear.setIssue(makeIssue({ id: 'i1', identifier: 'OPS-1', title: 'Book the hall', dueDate: '2026-10-28', assigneeId: LINEAR_IDS.amina, trashed: true, archivedAt: '2026-10-28T08:30:00.000Z' }));
+    await press(h, TG.amina, message, 'd:i1');
+    expect(h.tg.answers[0]!.text).toBe('This task could not be found in Linear. Nothing was changed.');
+    expect(h.linear.writes).toEqual([]);
+    expect(h.tg.message(message.chatId, message.messageId).buttons).not.toEqual([]);
+  });
+
   it('does not write twice when the button is pressed twice', async () => {
     const message = await remindedAmina();
     await Promise.all([press(h, TG.amina, message, 'd:i1'), press(h, TG.amina, message, 'd:i1')]);

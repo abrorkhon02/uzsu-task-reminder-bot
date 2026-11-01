@@ -52,9 +52,10 @@ async function main(): Promise<void> {
     logger.info({ signal }, 'shutting down');
     stopTick();
     stopPoll();
-    void app.bot
-      .stop()
-      .catch((error: unknown) => logError(logger, error, 'bot_stop_failed'))
+    // A run in progress finishes before the database closes, so a claimed reminder is not left unsent.
+    void app
+      .shutdown()
+      .catch((error: unknown) => logError(logger, error, 'shutdown_failed'))
       .finally(() => {
         void prisma.$disconnect().finally(() => process.exit(0));
       });
@@ -64,8 +65,7 @@ async function main(): Promise<void> {
 
   await prisma.$connect();
   await app.bot.init();
-  await app.syncCommands();
-  await app.syncDescriptions().catch((error: unknown) => logError(logger, error, 'description_sync_failed'));
+  await app.syncProfile();
   // Catch-up: when today's run is owed and has not completed, it starts now.
   // The call joins the same queue as the timer, so the two never overlap.
   app.reminders.runIfDue().catch((error: unknown) => logError(logger, error, 'startup_run_failed'));

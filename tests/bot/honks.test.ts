@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import type { HonkState } from '../../src/domain/types';
 import { HANDLED_LIFETIME_MS } from '../../src/services/honks';
 import {
   createHarness,
@@ -13,6 +14,7 @@ import {
   usingPrisma,
   type Harness,
 } from '../helpers/harness';
+import type { MemoryStore } from '../helpers/memoryStore';
 import type { ShownMessage } from '../helpers/telegram';
 
 // Wednesday 28 October 2026, 09:00 in Berlin (CET).
@@ -44,11 +46,15 @@ async function remind(harness: Harness = h): Promise<ShownMessage> {
   return harness.tg.latestIn(GROUP.chatId, GROUP.opsTopic);
 }
 
-async function stateOf(message: ShownMessage, harness: Harness = h): Promise<'live' | 'handled' | 'gone'> {
-  const live = await harness.store.listAllLiveHonks();
-  if (live.some((honk) => honk.messageId === message.messageId)) return 'live';
-  const handled = await harness.store.listHandledHonksDue(new Date('2099-01-01T00:00:00Z'));
-  return handled.some((honk) => honk.messageId === message.messageId) ? 'handled' : 'gone';
+/** The state of the stored row of a message; 'absent' when it was never recorded. */
+async function stateOf(message: ShownMessage, harness: Harness = h): Promise<HonkState | 'absent'> {
+  if (usingPrisma()) {
+    const row = await testPrisma().honk.findUnique({
+      where: { chatId_messageId: { chatId: BigInt(message.chatId), messageId: message.messageId } },
+    });
+    return row ? row.state : 'absent';
+  }
+  return (harness.store as MemoryStore).honks.get(`${message.chatId}:${message.messageId}`)?.state ?? 'absent';
 }
 
 function groupDeletes(harness: Harness = h): number[] {
@@ -208,6 +214,8 @@ describe('closed in Linear: removed at the next poll', () => {
     ['canceled', () => issue({ state: STATES.canceled })],
     ['in the done state', () => issue({ state: STATES.review })],
     ['deleted', () => void h.linear.issues.delete('i1')],
+    ['deleted and still readable: trashed, with its old state and assignee', () => issue({ trashed: true, archivedAt: '2026-10-28T08:30:00.000Z' })],
+    ['archived', () => issue({ archivedAt: '2026-10-28T08:30:00.000Z' })],
     ['reassigned', () => issue({ assigneeId: LINEAR_IDS.bek })],
   ])('%s', async (_name, change) => {
     issue();
@@ -253,6 +261,7 @@ describe('when Telegram refuses to delete', () => {
     const message = await remind();
     issue({ state: STATES.done });
     h.tg.failNext('deleteMessage', 400, REFUSED, GROUP.chatId);
+    expect(await stateOf(message)).toBe('live');
 
     const summary = await h.app.honks.sweep();
 
@@ -269,6 +278,7 @@ describe('when Telegram refuses to delete', () => {
     issue({ dueDate: '2026-10-29' });
     at('2026-10-26T08:00:00.000Z');
     const before = await remind();
+    expect(await stateOf(before)).toBe('live');
     h.tg.failNext('deleteMessage', 400, REFUSED, GROUP.chatId);
     at('2026-10-29T08:00:00.000Z');
     await remind();
@@ -342,6 +352,197 @@ describe('when Telegram refuses to delete', () => {
     await h.app.poll();
     const line = JSON.parse(h.logs.find((l) => l.includes('honk_sweep'))!) as Record<string, unknown>;
     expect(line).toMatchObject({ event: 'honk_sweep', deleted: 0, shrunk: 1, gone: 0, failed: 0 });
+  });
+});
+
+describe('a rate limit is not a final answer', () => {
+  // A retry_after above 30 s is passed on by the 429 wait, so the service sees the 429 itself.
+  it('a closed honk stays live, is not cut, and is deleted at the next poll', async () => {
+    issue();
+    const message = await remind();
+    issue({ state: STATES.done });
+    h.tg.rateLimitNext('deleteMessage', 60);
+
+    expect(await h.app.honks.sweep()).toMatchObject({ deleted: 0, shrunk: 0, failed: 1 });
+    expect(await stateOf(message)).toBe('live');
+    expect(groupEdits()).toEqual([]);
+
+    expect(await h.app.honks.sweep()).toMatchObject({ deleted: 1, failed: 0 });
+    expect(groupDeletes()).toEqual([message.messageId]);
+    expect(await stateOf(message)).toBe('gone');
+  });
+
+  it('a replaced honk stays live, is not cut, and is deleted at the next sweep', async () => {
+    issue({ dueDate: '2026-10-29' });
+    at('2026-10-26T08:00:00.000Z');
+    const before = await remind();
+    h.tg.rateLimitNext('deleteMessage', 60);
+    at('2026-10-29T08:00:00.000Z');
+    const due = await remind();
+
+    expect(await stateOf(before)).toBe('live');
+    expect(groupEdits()).toEqual([]);
+
+    await h.app.honks.sweep();
+    expect(groupDeletes()).toEqual([before.messageId]);
+    expect(await stateOf(before)).toBe('gone');
+    expect(await stateOf(due)).toBe('live');
+  });
+
+  it('a handled honk stays handled, and is deleted at the next sweep', async () => {
+    issue();
+    const message = await remind();
+    await press(h, TG.amina, message, 'g:i1');
+    at(new Date(NINE.getTime() + HANDLED_LIFETIME_MS).toISOString());
+    h.tg.rateLimitNext('deleteMessage', 60);
+
+    expect(await h.app.honks.sweep()).toMatchObject({ deleted: 0, shrunk: 0, failed: 1 });
+    expect(await stateOf(message)).toBe('handled');
+
+    expect(await h.app.honks.sweep()).toMatchObject({ deleted: 1, failed: 0 });
+    expect(groupDeletes()).toEqual([message.messageId]);
+    expect(await stateOf(message)).toBe('gone');
+  });
+});
+
+describe('at most one live honk for a person and a task', () => {
+  const REFUSED_FOR_NOW = 'Internal Server Error';
+
+  async function aminaId(): Promise<string> {
+    return (await h.store.findPersonByTelegramId(TG.amina.id))!.id;
+  }
+
+  it('a replaced honk whose delete failed transiently is removed at the next sweep', async () => {
+    issue({ dueDate: '2026-10-29' });
+    at('2026-10-26T08:00:00.000Z');
+    const before = await remind();
+    h.tg.failNext('deleteMessage', 500, REFUSED_FOR_NOW, GROUP.chatId);
+    at('2026-10-29T08:00:00.000Z');
+    const due = await remind();
+    expect(await stateOf(before)).toBe('live');
+    expect(await stateOf(due)).toBe('live');
+
+    const summary = await h.app.honks.sweep();
+
+    expect(summary).toMatchObject({ deleted: 1, failed: 0 });
+    expect(groupDeletes()).toEqual([before.messageId]);
+    expect(await stateOf(before)).toBe('gone');
+    expect((await h.store.listAllLiveHonks()).map((honk) => honk.messageId)).toEqual([due.messageId]);
+  });
+
+  it('a crash between recording the new message and removing the old one is healed after the restart', async () => {
+    issue({ dueDate: '2026-10-29' });
+    at('2026-10-26T08:00:00.000Z');
+    const before = await remind();
+    await h.store.recordHonk({
+      chatId: GROUP.chatId,
+      messageId: 5555,
+      personId: await aminaId(),
+      issueId: 'i1',
+      kind: 'DUE',
+      identifier: 'OPS-1',
+      title: 'Book the hall',
+      url: 'https://linear.app/example/issue/OPS-1',
+      postedAt: new Date('2026-10-29T08:00:00.000Z'),
+    });
+
+    const restarted = await createHarness({ store: h.store, linear: h.linear, now: new Date('2026-10-29T08:05:00.000Z') });
+    await restarted.app.poll();
+
+    expect(groupDeletes(restarted)).toEqual([before.messageId]);
+    expect((await h.store.listAllLiveHonks()).map((honk) => honk.messageId)).toEqual([5555]);
+  });
+
+  it('keeps the newest of several and leaves other people and other tasks alone', async () => {
+    const base = { chatId: GROUP.chatId, kind: 'DUE' as const, identifier: 'OPS-1', title: 'Book the hall', url: 'https://linear.app/example/issue/OPS-1' };
+    issue();
+    issue({ id: 'i2', identifier: 'OPS-2' });
+    issue({ id: 'i3', identifier: 'OPS-3', assigneeId: LINEAR_IDS.bek });
+    await link(h, TG.bek);
+    const amina = await aminaId();
+    const bek = (await h.store.findPersonByTelegramId(TG.bek.id))!.id;
+    await h.store.recordHonk({ ...base, messageId: 301, personId: amina, issueId: 'i1', postedAt: new Date('2026-10-27T08:00:00.000Z') });
+    await h.store.recordHonk({ ...base, messageId: 303, personId: amina, issueId: 'i1', postedAt: new Date('2026-10-29T08:00:00.000Z') });
+    await h.store.recordHonk({ ...base, messageId: 302, personId: amina, issueId: 'i1', postedAt: new Date('2026-10-28T08:00:00.000Z') });
+    await h.store.recordHonk({ ...base, messageId: 304, personId: amina, issueId: 'i2', postedAt: new Date('2026-10-27T08:00:00.000Z') });
+    await h.store.recordHonk({ ...base, messageId: 305, personId: bek, issueId: 'i3', postedAt: new Date('2026-10-27T08:00:00.000Z') });
+
+    await h.app.honks.sweep();
+
+    expect(groupDeletes().sort()).toEqual([301, 302]);
+    expect((await h.store.listAllLiveHonks()).map((honk) => honk.messageId).sort()).toEqual([303, 304, 305]);
+  });
+
+  it('two records for one task at the same moment leave one live honk', async () => {
+    const base = {
+      chatId: GROUP.chatId,
+      personId: await aminaId(),
+      issueId: 'i1',
+      kind: 'DUE' as const,
+      identifier: 'OPS-1',
+      title: 'Book the hall',
+      url: 'https://linear.app/example/issue/OPS-1',
+    };
+
+    await Promise.all([
+      h.app.honks.record({ ...base, messageId: 7001, postedAt: new Date('2026-10-28T08:00:00.000Z') }),
+      h.app.honks.record({ ...base, messageId: 7002, postedAt: new Date('2026-10-28T08:00:01.000Z') }),
+    ]);
+
+    expect((await h.store.listAllLiveHonks()).map((honk) => honk.messageId)).toEqual([7002]);
+    expect(groupDeletes()).toEqual([7001]);
+  });
+});
+
+describe('a handled honk that Telegram will not delete', () => {
+  const REFUSED = "Bad Request: message can't be deleted for everyone";
+
+  it('loses its buttons when they were still there, and is then finished', async () => {
+    issue();
+    const message = await remind();
+    // The edit that cuts the message down fails during the press, so the buttons stay.
+    h.tg.failNext('editMessageText', 500, 'Internal Server Error', GROUP.chatId);
+    await press(h, TG.amina, message, 'g:i1');
+    expect(h.tg.message(message.chatId, message.messageId).buttons).not.toEqual([]);
+    at(new Date(NINE.getTime() + HANDLED_LIFETIME_MS).toISOString());
+    h.tg.failNext('deleteMessage', 400, REFUSED, GROUP.chatId);
+
+    const summary = await h.app.honks.sweep();
+
+    expect(summary).toEqual({ deleted: 0, shrunk: 1, gone: 0, failed: 0 });
+    expect(h.tg.message(message.chatId, message.messageId).buttons).toEqual([]);
+    expect(await stateOf(message)).toBe('gone');
+  });
+
+  it('is tried again at the next sweep when removing the buttons fails transiently', async () => {
+    issue();
+    const message = await remind();
+    h.tg.failNext('editMessageText', 500, 'Internal Server Error', GROUP.chatId);
+    await press(h, TG.amina, message, 'g:i1');
+    at(new Date(NINE.getTime() + HANDLED_LIFETIME_MS).toISOString());
+    h.tg.failNext('deleteMessage', 400, REFUSED, GROUP.chatId);
+    h.tg.failNext('editMessageReplyMarkup', 500, 'Internal Server Error', GROUP.chatId);
+
+    expect(await h.app.honks.sweep()).toMatchObject({ shrunk: 0, failed: 1 });
+    expect(await stateOf(message)).toBe('handled');
+    expect(h.tg.message(message.chatId, message.messageId).buttons).not.toEqual([]);
+
+    h.tg.failNext('deleteMessage', 400, REFUSED, GROUP.chatId);
+    expect(await h.app.honks.sweep()).toMatchObject({ shrunk: 1, failed: 0 });
+    expect(h.tg.message(message.chatId, message.messageId).buttons).toEqual([]);
+    expect(await stateOf(message)).toBe('gone');
+  });
+
+  it('is gone when the message cannot be found any more', async () => {
+    issue();
+    const message = await remind();
+    await press(h, TG.amina, message, 'g:i1');
+    at(new Date(NINE.getTime() + HANDLED_LIFETIME_MS).toISOString());
+    h.tg.failNext('deleteMessage', 400, REFUSED, GROUP.chatId);
+    h.tg.markGone(message.chatId, message.messageId);
+
+    expect(await h.app.honks.sweep()).toEqual({ deleted: 0, shrunk: 0, gone: 1, failed: 0 });
+    expect(await stateOf(message)).toBe('gone');
   });
 });
 

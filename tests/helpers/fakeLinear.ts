@@ -31,6 +31,9 @@ export interface IssueSpec {
   state?: LinearState;
   assigneeId?: string | null;
   url?: string;
+  /** A task deleted in Linear: Linear keeps it, with its old state and assignee, trashed and archived. */
+  trashed?: boolean;
+  archivedAt?: string | null;
 }
 
 export function makeIssue(spec: IssueSpec): LinearIssue {
@@ -46,6 +49,8 @@ export function makeIssue(spec: IssueSpec): LinearIssue {
     assigneeId,
     assigneeName: assigneeId ? (LINEAR_USERS[assigneeId]?.name ?? 'Someone') : null,
     assigneeEmail: assigneeId ? (LINEAR_USERS[assigneeId]?.email ?? null) : null,
+    trashed: spec.trashed ?? false,
+    archivedAt: spec.archivedAt ?? null,
   };
 }
 

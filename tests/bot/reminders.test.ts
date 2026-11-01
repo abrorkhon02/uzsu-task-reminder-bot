@@ -124,6 +124,17 @@ describe('which tasks are reminded', () => {
     expect(texts()).toHaveLength(2);
   });
 
+  it('skips a task deleted in Linear, which Linear still lists with its old state and assignee', async () => {
+    assign({ id: 'trashed', identifier: 'OPS-2', dueDate: DUE_TODAY, trashed: true, archivedAt: '2026-10-28T07:00:00.000Z' });
+    assign({ id: 'archived', identifier: 'OPS-3', dueDate: DUE_TODAY, archivedAt: '2026-10-20T07:00:00.000Z' });
+    assign({ id: 'ok', identifier: 'OPS-1', dueDate: DUE_TODAY });
+
+    await h.app.reminders.run();
+
+    expect(textsFor('Amina')).toHaveLength(1);
+    expect(textsFor('Amina')[0]).toContain('OPS-1');
+  });
+
   it('matches the done state by name ignoring case, and uses the configured name', async () => {
     const custom = await createHarness({ doneStateName: 'ready for qa' });
     await link(custom, TG.amina);

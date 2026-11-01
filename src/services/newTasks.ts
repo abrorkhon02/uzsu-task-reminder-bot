@@ -54,7 +54,8 @@ export interface NewTaskSummary {
  * claim-then-send, like the reminders: the (person, issue) slot is taken
  * first and freed when the message was not delivered. Nothing is posted
  * between 22:00 and 08:00 Berlin time; such issues stay unseen and go out at
- * the first poll after 08:00. Nothing is ever sent to a private chat.
+ * the first poll after 08:00. The group message is silent, so a private ping
+ * with sound follows it (see pings.ts).
  */
 export class NewTaskService {
   constructor(private readonly options: NewTaskServiceOptions) {}

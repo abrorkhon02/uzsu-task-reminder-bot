@@ -8,7 +8,7 @@ import { OPEN_STATE_TYPES, type LinearClient, type LinearIssue } from '../linear
 import { logError, type Logger } from '../logger';
 import type { Store } from '../store/types';
 import { visibleLength } from '../text';
-import { assigneeLabel, orderTasks } from './issues';
+import { assigneeLabel, isRemoved, orderTasks } from './issues';
 
 /** Lines shown per section, tried in turn until the message fits Telegram's limit. */
 export const SECTION_CAPS = [12, 10, 8, 6, 4, 3, 2, 1];
@@ -101,7 +101,7 @@ export class BoardService {
     const { linear, logger, clock, config } = this.options;
     const now = clock();
     const today = berlinDate(now);
-    const all = (await linear.listOpenIssues()).filter((issue) => OPEN_STATE_TYPES.includes(issue.state.type));
+    const all = (await linear.listOpenIssues()).filter((issue) => !isRemoved(issue) && OPEN_STATE_TYPES.includes(issue.state.type));
 
     const owners = departmentByEmail(config);
     const byDepartment = new Map<string, LinearIssue[]>();

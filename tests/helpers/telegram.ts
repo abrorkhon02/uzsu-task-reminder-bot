@@ -165,6 +165,19 @@ export class TelegramStub {
         return Promise.resolve({ ok: false, error_code: 400, description: 'Bad Request: message is too long' } as never);
       }
     }
+    if (method === 'editMessageReplyMarkup') {
+      const key = `${plain.chat_id as number}:${plain.message_id as number}`;
+      if (this.gone.has(key)) {
+        call.failed = true;
+        return Promise.resolve({ ok: false, error_code: 400, description: 'Bad Request: message to edit not found' } as never);
+      }
+      const existing = this.shown.get(key);
+      if (existing && JSON.stringify(existing.buttons) === JSON.stringify(inlineButtons(plain.reply_markup))) {
+        this.notModified.push(key);
+        call.failed = true;
+        return Promise.resolve({ ok: false, error_code: 400, description: 'Bad Request: message is not modified' } as never);
+      }
+    }
     if (method === 'editMessageText') {
       const key = `${plain.chat_id as number}:${plain.message_id as number}`;
       if (this.gone.has(key)) {
@@ -199,6 +212,12 @@ export class TelegramStub {
   };
 
   private track(method: string, payload: Record<string, unknown>, sentId?: number): void {
+    if (method === 'editMessageReplyMarkup') {
+      const key = `${payload.chat_id as number}:${payload.message_id as number}`;
+      const existing = this.shown.get(key);
+      if (existing) this.shown.set(key, { ...existing, buttons: inlineButtons(payload.reply_markup) });
+      return;
+    }
     if (method !== 'sendMessage' && method !== 'editMessageText') return;
     const chatId = payload.chat_id as number;
     const messageId = (sentId ?? payload.message_id) as number;

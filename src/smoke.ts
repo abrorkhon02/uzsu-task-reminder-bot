@@ -155,8 +155,8 @@ export function listMigrationDirs(path: string): string[] {
 /**
  * In the department group the bot must be a member, and an administrator
  * with the right to pin messages (the boards are pinned). Without the right
- * to delete messages the check still passes: only /board commands then stay
- * in the topic.
+ * to delete messages the check still passes: old reminders are then cut to
+ * one line instead of deleted, and /board commands stay in the topic.
  */
 export function checkGroupMember(member: {
   status: string;
@@ -170,7 +170,7 @@ export function checkGroupMember(member: {
     return { name, ok: false, detail };
   }
   if (member.can_pin_messages !== true) return { name, ok: false, detail: 'administrator without the right to pin messages' };
-  const note = member.can_delete_messages === true ? 'may pin and delete messages' : 'may pin messages; cannot delete messages, so /board commands stay in the topic';
+  const note = member.can_delete_messages === true ? 'may pin and delete messages' : 'may pin messages; cannot delete messages, so old reminders are cut to one line and /board commands stay in the topic';
   return { name, ok: true, detail: `administrator, ${note}` };
 }
 

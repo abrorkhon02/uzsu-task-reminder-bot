@@ -63,8 +63,8 @@ export interface ReminderServiceOptions {
  * claim-then-send: the (person, issue, kind, due date) slot is written first,
  * so a restart or a second run can never send the same reminder again, and is
  * released when the message was not delivered. A crash between the claim and
- * the send loses that single reminder rather than sending it twice. Nothing is
- * ever sent to a private chat.
+ * the send loses that single reminder rather than sending it twice. The group
+ * message is silent, so a private ping with sound follows it (see pings.ts).
  */
 export class ReminderService {
   private chain: Promise<unknown> = Promise.resolve();
@@ -100,6 +100,11 @@ export class ReminderService {
   /** One run for the current Berlin date, whether or not it is owed. Does not touch the last-run date. */
   run(): Promise<RunSummary> {
     return this.serial(() => this.execute(this.options.clock()));
+  }
+
+  /** Resolves when every run queued so far has finished, however it ended. */
+  idle(): Promise<void> {
+    return this.chain.then(() => undefined);
   }
 
   private serial<T>(work: () => Promise<T>): Promise<T> {

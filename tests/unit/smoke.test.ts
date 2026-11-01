@@ -134,7 +134,7 @@ describe('runSmoke', () => {
       [{ status: 'left' }, 'FAIL', 'the bot is "left" in the group'],
       [{ status: 'member' }, 'FAIL', 'the bot is a member but not an administrator'],
       [{ status: 'administrator', can_delete_messages: true }, 'FAIL', 'administrator without the right to pin messages'],
-      [{ status: 'administrator', can_pin_messages: true }, 'PASS', 'administrator, may pin messages; cannot delete messages, so /board commands stay in the topic'],
+      [{ status: 'administrator', can_pin_messages: true }, 'PASS', 'administrator, may pin messages; cannot delete messages, so old reminders are cut to one line and /board commands stay in the topic'],
       [{ status: 'creator' }, 'PASS', 'owner of the group'],
     ])('judges the bot\'s rights %j', (member, verdict, detail) => {
       expect(formatResult(checkGroupMember(member))).toBe(`${verdict} department group membership: ${detail}`);

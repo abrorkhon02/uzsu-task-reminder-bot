@@ -55,6 +55,8 @@ const issueNode = (over: Record<string, unknown> = {}) => ({
   team: { id: 'team-ops', name: 'Operations' },
   state: { id: 'st-1', name: 'In Progress', type: 'started' },
   assignee: { id: 'u-1', name: 'Amina Karimova', email: 'amina@example.org' },
+  trashed: false,
+  archivedAt: null,
   ...over,
 });
 
@@ -131,11 +133,40 @@ describe('HttpLinearClient', () => {
     expect((await http.getIssue('issue-1'))?.dueDate).toBe('2026-10-31');
   });
 
+  // Live answers of 2026-11-01: a missing id is HTTP 200 with data null and the error below.
   it('returns null for an issue Linear does not know', async () => {
     const { http } = client([
-      { body: { errors: [{ message: 'Entity not found: Issue', extensions: { code: 'INVALID_INPUT' } }], data: null } },
+      { body: { errors: [{ message: 'Entity not found: Issue', extensions: { code: 'INPUT_ERROR' } }], data: null } },
     ]);
     expect(await http.getIssue('missing')).toBeNull();
+  });
+
+  it('does not take another input error for a missing issue', async () => {
+    const { http } = client([
+      { body: { errors: [{ message: 'Argument Validation Error', extensions: { code: 'INPUT_ERROR' } }], data: null } },
+    ]);
+    await expect(http.getIssue('not-an-id')).rejects.toMatchObject({ name: 'LinearError', code: 'INPUT_ERROR' });
+  });
+
+  it('asks for trashed and archivedAt, and reads them from a deleted issue Linear still returns', async () => {
+    const { http, sent } = client([
+      { body: { data: { issue: issueNode({ trashed: true, archivedAt: '2026-11-01T10:00:00.000Z' }) } } },
+      { body: { data: { issue: issueNode() } } },
+    ]);
+    expect(await http.getIssue('issue-1')).toMatchObject({ id: 'issue-1', trashed: true, archivedAt: '2026-11-01T10:00:00.000Z' });
+    expect(await http.getIssue('issue-1')).toMatchObject({ trashed: false, archivedAt: null });
+    expect(sent[0]!.body.query).toContain('trashed');
+    expect(sent[0]!.body.query).toContain('archivedAt');
+  });
+
+  it('asks for trashed and archivedAt in the lists too', async () => {
+    const { http, sent } = client([
+      { body: { data: { issues: { nodes: [issueNode({ trashed: true })], pageInfo: { hasNextPage: false } } } } },
+      { body: { data: { issues: { nodes: [issueNode()], pageInfo: { hasNextPage: false } } } } },
+    ]);
+    expect((await http.listAssignedOpenIssues('u-1'))[0]).toMatchObject({ trashed: true });
+    await http.listOpenIssues();
+    for (const request of sent) expect(request.body.query).toMatch(/trashed[\s\S]*archivedAt/);
   });
 
   it('lists the workflow states of a team', async () => {

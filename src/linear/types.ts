@@ -39,6 +39,10 @@ export interface LinearIssue {
   assigneeId: string | null;
   assigneeName: string | null;
   assigneeEmail: string | null;
+  /** Linear keeps a deleted issue, with its old state and assignee, in the trash. */
+  trashed: boolean;
+  /** When the issue was archived (a deleted issue is archived too); null when it was not. */
+  archivedAt: string | null;
 }
 
 /**
@@ -61,7 +65,7 @@ export interface LinearClient {
    * assigned or not, for the department boards.
    */
   listOpenIssues(): Promise<LinearIssue[]>;
-  /** One issue as it is now, or null when it does not exist or is not visible. */
+  /** One issue as it is now, or null when it does not exist or is not visible. A deleted issue is still returned, trashed. */
   getIssue(issueId: string): Promise<LinearIssue | null>;
   listTeams(): Promise<LinearTeam[]>;
   /** The workflow states of one team. */

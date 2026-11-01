@@ -196,7 +196,7 @@ The check is read-only (`getMe` and `getChatMember` on the bot itself are its on
 | `people config` | `config/people.json` is present and valid |
 | `departments config` | `config/departments.json` is present and valid; a missing file fails, because reminders are posted in the department topics |
 | `telegram getMe` | Telegram accepts the token |
-| `department group membership` | the bot is an administrator (or the owner) of the group with the right to pin messages; without the right to delete messages the check passes and the detail says `/board` commands will stay in the topic |
+| `department group membership` | the bot is an administrator (or the owner) of the group with the right to pin messages; without the right to delete messages the check passes and the detail says old reminders will be cut to one line and `/board` commands will stay in the topic |
 | `linear viewer` | Linear accepts the API key |
 | `done state in Linear` | a state named `DONE_STATE_NAME` exists in at least one team; the detail names the teams without it, where the Done button refuses |
 | `database reachable` | `SELECT 1` answers |

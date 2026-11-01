@@ -29,7 +29,7 @@ export interface AppOptions {
   logger: Logger;
   doneStateName: string;
   reminderHour: number;
-  /** The department group and its topics; without it the bot works in private chats only. */
+  /** The department group and its topics; main.ts requires it, tests may leave it out. */
   departments?: DepartmentsConfig | null;
   clock?: Clock;
   /** Set in tests so the bot never calls getMe. */
@@ -59,6 +59,10 @@ export interface App {
   syncCommands: () => Promise<boolean>;
   /** Sets the short description and description where they differ from copy.ts. */
   syncDescriptions: () => Promise<boolean>;
+  /** Both syncs for startup; a failure of either is logged and never stops the start. */
+  syncProfile: () => Promise<void>;
+  /** Stops polling Telegram, then waits for the reminder run and the poll in progress. The timers must be stopped first. */
+  shutdown: () => Promise<void>;
 }
 
 /** Methods whose text is sent in HTML parse mode. */
@@ -168,6 +172,16 @@ export function createApp(options: AppOptions): App {
     return result;
   };
 
+  const syncProfileSteps = async (): Promise<void> => {
+    await syncCommands(bot.api, options.departments?.chatId).catch((error: unknown) => logError(options.logger, error, 'command_sync_failed'));
+    await syncDescriptions(bot.api).catch((error: unknown) => logError(options.logger, error, 'description_sync_failed'));
+  };
+
+  const shutdown = async (): Promise<void> => {
+    await bot.stop().catch((error: unknown) => logError(options.logger, error, 'bot_stop_failed'));
+    await Promise.all([reminders.idle(), polling]);
+  };
+
   return {
     bot,
     reminders,
@@ -178,5 +192,7 @@ export function createApp(options: AppOptions): App {
     poll,
     syncCommands: () => syncCommands(bot.api, options.departments?.chatId),
     syncDescriptions: () => syncDescriptions(bot.api),
+    syncProfile: syncProfileSteps,
+    shutdown,
   };
 }

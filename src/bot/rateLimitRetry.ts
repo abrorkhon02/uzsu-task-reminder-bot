@@ -17,7 +17,7 @@ interface RateLimitOptions {
  * call, the same contract as grammY's auto-retry plugin: at most
  * `maxRetryAttempts` repeats, and none when the requested wait exceeds
  * `maxDelaySeconds`. Every other result is passed on unchanged, so a long
- * /wakeup posts in order instead of skipping a refused message.
+ * run of posts goes out in order instead of skipping a refused message.
  */
 export function rateLimitRetry(options: RateLimitOptions): Transformer {
   return async (prev, method, payload, signal) => {

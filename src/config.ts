@@ -163,9 +163,9 @@ export function parseDepartments(raw: unknown): DepartmentsConfig {
 }
 
 /**
- * config/departments.json. The file is optional: without it the department
- * boards are off and the bot works in private chats only. A file that is
- * present but invalid stops the start.
+ * config/departments.json. Null when the file is absent, which main.ts
+ * refuses to start with: reminders are posted in the department topics. A
+ * file that is present but invalid stops the start.
  */
 export function loadDepartments(path: string): DepartmentsConfig | null {
   let text: string;

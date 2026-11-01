@@ -42,10 +42,10 @@ Four buttons in two rows, `Done` `Got it` / `Tomorrow` `Stop for this task`. The
 Every message the bot posts in a department topic about one task for one person (reminder, snoozed reminder, new-task notice) is a stored row with a state, so removal survives restarts. The 5-minute poll, which also runs at startup, does the work.
 
 - **Handled.** After `Done`, `Got it`, `Tomorrow` or `Stop for this task` the message becomes its one-line form at once, and is removed 24 hours after the press.
-- **Replaced.** When a newer message about the same task for the same person is posted (BEFORE, DUE, OVERDUE, a snoozed reminder, or a reminder after a new-task notice), the earlier live one is removed at once. Handled messages keep their own 24-hour timer.
+- **Replaced.** When a newer message about the same task for the same person is posted (BEFORE, DUE, OVERDUE, a snoozed reminder, or a reminder after a new-task notice), the earlier live one is removed at once. Handled messages keep their own 24-hour timer. The poll also removes every live message but the newest for one person and task, so a removal that failed or was cut short by a restart is finished at the next poll. The private ping of a replaced or closed message is deleted with it.
 - **Unhandled overdue.** It stays for as long as the task is in the person's open work.
-- **Closed in Linear.** Every live message whose task is now completed, canceled, in `DONE_STATE_NAME`, deleted or no longer assigned to that person is removed at the next poll. The task is checked on its own before a message is removed, so a task merely missing from a list keeps its message. While Linear cannot be read nothing is removed.
-- **How it is removed.** The bot tries `deleteMessage`. When Telegram refuses (for example past 48 hours), the message is cut to one line without buttons instead: "✅ <title> · closed in Linear" or "↪️ <title> · see the newer reminder"; a handled message keeps the one-liner it has. A message that is not found counts as gone. The counts (`deleted`, `shrunk`, `gone`, `failed`) are logged as `honk_sweep`. A transient Telegram error (5xx, network) is retried at the next poll; other refusals are not retried.
+- **Closed in Linear.** Every live message whose task is now completed, canceled, in `DONE_STATE_NAME`, deleted (Linear keeps a deleted task in the trash, and the bot treats trashed and archived tasks as closed) or no longer assigned to that person is removed at the next poll. The task is checked on its own before a message is removed, so a task merely missing from a list keeps its message. While Linear cannot be read nothing is removed.
+- **How it is removed.** The bot tries `deleteMessage`. When Telegram refuses (for example past 48 hours), the message is cut to one line without buttons instead: "✅ <title> · closed in Linear" or "↪️ <title> · see the newer reminder"; a handled message keeps the one-liner it has and only loses its buttons, if it still has any. A message that is not found counts as gone. The counts (`deleted`, `shrunk`, `gone`, `failed`) are logged as `honk_sweep`. A transient Telegram error (5xx, network, flood control 429) is retried at the next poll; other refusals are not retried.
 - Messages posted before this feature existed are not tracked and stay as they are. The private pings keep their own cleanup (see above).
 
 ## Department boards
@@ -77,7 +77,7 @@ Updated 09:05
 
 ## Commands
 
-Private chat only. Reminders do not depend on the commands, but `/start` is needed once to receive the private pings.
+In a private chat, with the bot. Reminders do not depend on the commands, but `/start` is needed once to receive the private pings. The same commands work in the department group, as described below.
 
 | Command | What it does |
 |---|---|
@@ -175,6 +175,9 @@ Tests use a fake Linear client and an offline Telegram stub; network access is b
 | `src/services/reminders.ts` | The daily run: selection, claim-then-send into the department topics, catch-up. |
 | `src/services/boards.ts` | Department boards: grouping, rendering, post, pin, edit. |
 | `src/services/newTasks.ts` | New-task messages: seeding, quiet hours, claim-then-send. |
+| `src/services/honks.ts` | Life of the group messages: recorded, replaced, handled, closed; removed by delete or cut to one line. |
+| `src/services/pings.ts` | The private ping after each group post, its removal with the message or at the end of its day. |
+| `src/services/pauses.ts` | `/pause` and `/resume`: the pause, its end, the lines posted in the topic. |
 | `src/bot/` | Private commands, group commands (`groupCommands.ts`), the commands both share (`memberCommands.ts`), button handlers, group guard. |
 | `src/domain/dates.ts` | Berlin dates, reminder-day rules, due-date format. |
 | `src/store/` | Persistence port and Prisma implementation. |
@@ -184,6 +187,7 @@ Tests use a fake Linear client and an offline Telegram stub; network access is b
 
 - Reminders are sent at most once per (person, issue, kind, due date). A task reassigned to someone else reminds the new assignee on the same schedule. A crash in the instant between recording a reminder and sending it loses that one reminder instead of risking a duplicate.
 - The Linear API key acts as one workspace user. Done moves tasks and comments as that user, so the key's user needs access to every team whose tasks are reminded.
+- On a restart (`SIGTERM`, `SIGINT`) the bot stops polling, finishes the reminder run or poll in progress, then closes the database. PM2 waits 10 seconds (`kill_timeout`); a run longer than that is cut off, and a reminder claimed but not sent is lost (see the first note).
 - A person added to `config/people.json` after the day's run has completed receives their first reminders the next day.
 - The group is public to its members: every member sees every reminder. Only the assignee can press any button.
 - Boards and new-task messages are polled every 5 minutes, so they trail Linear by up to that long. A board can show a task for a few minutes after it moved on.

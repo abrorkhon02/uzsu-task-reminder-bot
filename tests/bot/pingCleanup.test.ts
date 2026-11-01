@@ -7,6 +7,7 @@ import {
   link,
   makeIssue,
   press,
+  STATES,
   testPrisma,
   TG,
   usingPrisma,
@@ -154,6 +155,40 @@ describe('the ping goes at the end of its Berlin day', () => {
     await h.app.pings.run();
     expect(pingDeletes()).toEqual([]);
     expect(await pingRow(group)).toMatchObject({ messageId: pingId });
+  });
+});
+
+describe('the ping goes with its group message when that is removed', () => {
+  it('a newer message about the same task replaces the older one, so one ping is left', async () => {
+    h.linear.setIssue(makeIssue({ id: 'i1', identifier: 'OPS-1', title: 'Book the hall', dueDate: '2026-10-29', assigneeId: LINEAR_IDS.amina }));
+    h.now.value = new Date('2026-10-26T08:00:00.000Z');
+    await h.app.reminders.run();
+    const earlier = h.tg.latestIn(GROUP.chatId, GROUP.opsTopic);
+    const earlierPing = h.tg.messagesTo(TG.amina.id).at(-1)!.messageId!;
+    h.tg.reset();
+
+    h.now.value = new Date('2026-10-29T08:00:00.000Z');
+    await h.app.reminders.run();
+    const later = h.tg.latestIn(GROUP.chatId, GROUP.opsTopic);
+    const laterPing = h.tg.messagesTo(TG.amina.id).at(-1)!.messageId!;
+
+    expect(pingDeletes()).toEqual([earlierPing]);
+    expect(await h.store.takePing(earlier.chatId, earlier.messageId)).toBeNull();
+    expect(await h.store.takePing(later.chatId, later.messageId)).toMatchObject({ messageId: laterPing });
+  });
+
+  it('a task that closed in Linear takes its ping with the message, once the removal is final', async () => {
+    const { group, pingId } = await reminded();
+    h.linear.setIssue(makeIssue({ id: 'i1', identifier: 'OPS-1', title: 'Book the hall', dueDate: TODAY, assigneeId: LINEAR_IDS.amina, state: STATES.done }));
+    h.tg.failNext('deleteMessage', 500, 'Internal Server Error', GROUP.chatId);
+
+    await h.app.honks.sweep();
+    expect(pingDeletes()).toEqual([]);
+    expect((await h.store.listPingsSentBefore(new Date('2099-01-01T00:00:00Z'))).map((ping) => ping.messageId)).toEqual([pingId]);
+
+    await h.app.honks.sweep();
+    expect(pingDeletes()).toEqual([pingId]);
+    expect(await pingRow(group)).toBeNull();
   });
 });
 

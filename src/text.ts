@@ -8,10 +8,16 @@ export function escapeHtml(text: string): string {
 
 export const bold = (html: string) => `<b>${html}</b>`;
 
-/** Shortens text to at most `max` characters, ending in an ellipsis when cut. */
+/** The first `length` UTF-16 units of the text, without half of a surrogate pair at the end. */
+function sliceWhole(text: string, length: number): string {
+  const part = text.slice(0, length);
+  return /[\uD800-\uDBFF]$/.test(part) ? part.slice(0, -1) : part;
+}
+
+/** Shortens text to at most `max` characters, ending in an ellipsis when cut. Never splits an emoji. */
 export function truncate(text: string, max: number): string {
   if (text.length <= max) return text;
-  return `${text.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
+  return `${sliceWhole(text, Math.max(0, max - 1)).trimEnd()}…`;
 }
 
 /** Longest title in a message of the group, whole title or not. */
@@ -26,7 +32,7 @@ export function cutTitle(title: string, max: number = TITLE_MAX): string {
   const text = oneLine(title);
   if (text.length <= max) return text;
   const room = max - 1;
-  let cut = text.slice(0, room);
+  let cut = sliceWhole(text, room);
   // The cut fell inside a word: step back to the previous space, unless that would drop most of the title.
   if (text[room] !== ' ') {
     const space = cut.lastIndexOf(' ');
