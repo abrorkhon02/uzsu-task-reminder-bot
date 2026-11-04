@@ -7,6 +7,13 @@ export type ReminderKind = (typeof REMINDER_KINDS)[number];
 
 export type MuteReason = 'STOPPED' | 'DONE';
 
+export interface MuteRecord {
+  issueId: string;
+  reason: MuteReason;
+  /** For a DONE mute the due date at the press; null when the task had none, or the mute predates the column. */
+  dueDate: IsoDate | null;
+}
+
 /** An executive of config/people.json, with the Linear user resolved from the email. */
 export interface PersonRecord {
   id: string;

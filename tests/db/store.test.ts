@@ -159,6 +159,26 @@ describe('mutes', () => {
     expect(await store.mutedIssueIds(b.id)).toEqual(new Set());
     expect(await prisma.issueMute.count()).toBe(2);
   });
+
+  it('stores the due date of a Done mute, refreshes it on a repeated Done, and leaves a Stop mute without one', async () => {
+    const a = await person(7003, 'c@example.org');
+    await store.muteIssue(a.id, 'issue-1', 'DONE', '2026-10-28');
+    await store.muteIssue(a.id, 'issue-2', 'DONE');
+    await store.muteIssue(a.id, 'issue-3', 'STOPPED', '2026-10-28');
+    await store.muteIssue(a.id, 'issue-1', 'DONE', '2026-11-02');
+    await store.muteIssue(a.id, 'issue-3', 'DONE', '2026-11-02');
+    const byIssue = new Map((await store.listMutes(a.id)).map((mute) => [mute.issueId, mute]));
+    expect(byIssue.get('issue-1')).toEqual({ issueId: 'issue-1', reason: 'DONE', dueDate: '2026-11-02' });
+    expect(byIssue.get('issue-2')).toEqual({ issueId: 'issue-2', reason: 'DONE', dueDate: null });
+    expect(byIssue.get('issue-3')).toEqual({ issueId: 'issue-3', reason: 'STOPPED', dueDate: null });
+  });
+
+  it('removes a mute for good', async () => {
+    const a = await person(7004, 'd@example.org');
+    await store.muteIssue(a.id, 'issue-1', 'DONE', '2026-10-28');
+    await store.unmuteIssue(a.id, 'issue-1');
+    expect(await store.mutedIssueIds(a.id)).toEqual(new Set());
+  });
 });
 
 describe('state', () => {

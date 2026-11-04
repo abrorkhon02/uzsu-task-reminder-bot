@@ -5,6 +5,7 @@ import type {
   IsoDate,
   IssueSnapshot,
   MuteReason,
+  MuteRecord,
   NewPerson,
   NewReminder,
   HonkRecord,
@@ -302,12 +303,30 @@ export class PrismaStore implements Store {
     return new Set(rows.map((row) => row.issueId));
   }
 
-  async muteIssue(personId: string, issueId: string, reason: MuteReason): Promise<void> {
+  async listMutes(personId: string): Promise<MuteRecord[]> {
+    const rows = await this.prisma.issueMute.findMany({ where: { personId } });
+    return rows.map((row) => ({
+      issueId: row.issueId,
+      reason: row.reason,
+      dueDate: row.dueDate ? row.dueDate.toISOString().slice(0, 10) : null,
+    }));
+  }
+
+  async muteIssue(personId: string, issueId: string, reason: MuteReason, dueDate: IsoDate | null = null): Promise<void> {
+    const due = dueDate ? new Date(`${dueDate}T00:00:00.000Z`) : null;
     await this.prisma.issueMute.upsert({
       where: { personId_issueId: { personId, issueId } },
-      create: { id: randomUUID(), personId, issueId, reason },
+      create: { id: randomUUID(), personId, issueId, reason, dueDate: reason === 'DONE' ? due : null },
       update: {},
     });
+    // A second Done on a task that is still muted by Done restarts the comparison from the new date.
+    if (reason === 'DONE') {
+      await this.prisma.issueMute.updateMany({ where: { personId, issueId, reason: 'DONE' }, data: { dueDate: due } });
+    }
+  }
+
+  async unmuteIssue(personId: string, issueId: string): Promise<void> {
+    await this.prisma.issueMute.deleteMany({ where: { personId, issueId } });
   }
 
   async findSnapshot(personId: string, issueId: string): Promise<IssueSnapshot | null> {

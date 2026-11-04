@@ -18,6 +18,23 @@ import { loadRoster, type RosterMember } from './roster';
 /** After a run with failures, the next attempt waits at least this long. */
 export const RETRY_DELAY_MS = 10 * 60 * 1000;
 
+/**
+ * Ends the Done mutes whose task is open again under another due date than
+ * the one it had at the press (a task that gained or lost a date counts as
+ * changed). A task still in the done state, closed, or back with the same
+ * date stays muted; Stop mutes are never touched.
+ */
+async function liftDoneMutes(store: Store, personId: string, issues: LinearIssue[], doneStateName: string): Promise<void> {
+  const byId = new Map(issues.map((issue) => [issue.id, issue]));
+  for (const mute of await store.listMutes(personId)) {
+    if (mute.reason !== 'DONE') continue;
+    const issue = byId.get(mute.issueId);
+    if (issue && isOpen(issue, doneStateName) && issue.dueDate !== mute.dueDate) {
+      await store.unmuteIssue(personId, mute.issueId);
+    }
+  }
+}
+
 export interface RunSummary {
   /** The Berlin date the run was for. */
   date: string;
@@ -162,8 +179,9 @@ export class ReminderService {
       summary.failures += 1;
       return;
     }
-    const muted = await store.mutedIssueIds(person.id);
     const mine = issues.filter((issue) => issue.assigneeId === person.linearUserId);
+    await liftDoneMutes(store, person.id, mine, doneStateName);
+    const muted = await store.mutedIssueIds(person.id);
     // Tasks that have their regular reminder today; a snooze for the same task would only repeat it.
     const regular = new Set<string>();
     for (const issue of mine) {

@@ -157,7 +157,7 @@ export function actionsComposer(options: ActionOptions): Composer<BotContext> {
       }
     }
 
-    await store.muteIssue(owner.id, issue.id, 'DONE').catch((error: unknown) => {
+    await store.muteIssue(owner.id, issue.id, 'DONE', issue.dueDate).catch((error: unknown) => {
       logError(logger, error, 'done_mute_failed');
     });
     await edit(ctx, where, copy.doneText(snapshotOf(issue), stateName));

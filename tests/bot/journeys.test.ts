@@ -219,6 +219,89 @@ describe('Done', () => {
     expect(h.tg.textsTo(TG.amina.id)).toEqual([]);
   });
 
+  describe('the mute after Done', () => {
+    const NEXT_DAY = new Date('2026-10-29T08:00:00Z');
+
+    /** Done is pressed on the 28th (task due that day), then the next morning's run reads the task as given. */
+    async function doneThenNextMorning(back: Partial<Parameters<typeof makeIssue>[0]>): Promise<string[]> {
+      const message = await remindedAmina();
+      await press(h, TG.amina, message, 'd:i1');
+      h.tg.reset();
+      assign({ id: 'i1', identifier: 'OPS-1', title: 'Pay the invoice', ...back });
+      h.now.value = NEXT_DAY;
+      await h.app.reminders.run();
+      return h.tg.textsIn(GROUP.chatId, GROUP.opsTopic);
+    }
+
+    async function mutedIds(): Promise<Set<string>> {
+      const person = (await h.store.findPersonByTelegramId(TG.amina.id))!;
+      return h.store.mutedIssueIds(person.id);
+    }
+
+    it('stores the due date the task had at the press', async () => {
+      const message = await remindedAmina();
+      await press(h, TG.amina, message, 'd:i1');
+      const person = (await h.store.findPersonByTelegramId(TG.amina.id))!;
+      expect(await h.store.listMutes(person.id)).toEqual([{ issueId: 'i1', reason: 'DONE', dueDate: TODAY }]);
+    });
+
+    it('stays muted when the task returns to open work with the same due date', async () => {
+      const posts = await doneThenNextMorning({ dueDate: TODAY });
+      expect(posts).toEqual([]);
+      expect(await mutedIds()).toEqual(new Set(['i1']));
+    });
+
+    it('reminds again on the normal schedule when the task returns to open work with a new due date', async () => {
+      const posts = await doneThenNextMorning({ dueDate: '2026-10-29' });
+      expect(posts).toHaveLength(1);
+      expect(posts[0]).toContain('OPS-1');
+      expect(posts[0]).toContain('Due today');
+      // The mute row is gone for good, so a later date change back to the old one does not restore it.
+      expect(await mutedIds()).toEqual(new Set());
+    });
+
+    it('stays muted while the task is still in review, even with a new due date', async () => {
+      const posts = await doneThenNextMorning({ dueDate: '2026-10-29', state: STATES.review });
+      expect(posts).toEqual([]);
+      expect(await mutedIds()).toEqual(new Set(['i1']));
+      // Back in open work under that new date: the mute ends and the reminder follows.
+      h.tg.reset();
+      assign({ id: 'i1', identifier: 'OPS-1', title: 'Pay the invoice', dueDate: '2026-10-30' });
+      h.now.value = new Date('2026-10-30T08:00:00Z');
+      await h.app.reminders.run();
+      expect(h.tg.textsIn(GROUP.chatId, GROUP.opsTopic)).toHaveLength(1);
+      expect(await mutedIds()).toEqual(new Set());
+    });
+
+    it('ends when the task returns to open work without any due date, and sends nothing for it', async () => {
+      const posts = await doneThenNextMorning({ dueDate: null });
+      expect(posts).toEqual([]);
+      expect(await mutedIds()).toEqual(new Set());
+    });
+
+    it('treats a Done mute stored without a date as different from any date the task has now', async () => {
+      await link(h, TG.amina);
+      const person = (await h.store.findPersonByTelegramId(TG.amina.id))!;
+      await h.store.muteIssue(person.id, 'i1', 'DONE'); // as rows written before the date was stored
+      assign({ id: 'i1', identifier: 'OPS-1', title: 'Pay the invoice', dueDate: TODAY });
+      h.tg.reset();
+      await h.app.reminders.run();
+      expect(h.tg.textsIn(GROUP.chatId, GROUP.opsTopic)).toHaveLength(1);
+      expect(await mutedIds()).toEqual(new Set());
+    });
+
+    it('keeps a Stop mute through any due date change', async () => {
+      const message = await remindedAmina();
+      await press(h, TG.amina, message, 'm:i1');
+      h.tg.reset();
+      assign({ id: 'i1', identifier: 'OPS-1', title: 'Pay the invoice', dueDate: '2026-10-29' });
+      h.now.value = NEXT_DAY;
+      await h.app.reminders.run();
+      expect(h.tg.textsIn(GROUP.chatId, GROUP.opsTopic)).toEqual([]);
+      expect(await mutedIds()).toEqual(new Set(['i1']));
+    });
+  });
+
   it('uses the done state of the issue\'s own team, even when team ids differ', async () => {
     h.linear.teamStates.set('team-x', [STATES.progress, { id: 'x-review', name: 'in review', type: 'started' }]);
     const message = await remindedAmina({ team: { id: 'team-x', name: 'Events' } });

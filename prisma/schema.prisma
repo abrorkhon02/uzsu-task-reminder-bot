@@ -110,6 +110,8 @@ model IssueMute {
   personId  String     @map("person_id") @db.Uuid
   issueId   String     @map("issue_id") @db.VarChar(64)
   reason    MuteReason
+  // The due date the task had when a DONE mute was set; null when it had none, and for mutes set before this column existed.
+  dueDate   DateTime?  @map("due_date") @db.Date
   createdAt DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
 
   person Person @relation(fields: [personId], references: [id], onDelete: Cascade)

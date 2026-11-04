@@ -3,6 +3,7 @@ import type {
   IsoDate,
   IssueSnapshot,
   MuteReason,
+  MuteRecord,
   NewPerson,
   HonkRecord,
   NewReminder,
@@ -88,8 +89,14 @@ export interface Store {
   deleteSnooze(personId: string, issueId: string): Promise<void>;
 
   mutedIssueIds(personId: string): Promise<Set<string>>;
-  /** Idempotent: a second mute of the same issue for the same person changes nothing. */
-  muteIssue(personId: string, issueId: string, reason: MuteReason): Promise<void>;
+  listMutes(personId: string): Promise<MuteRecord[]>;
+  /**
+   * Idempotent: a second mute of the same issue for the same person changes
+   * nothing, except that a repeated DONE mute takes the new due date.
+   * `dueDate` is the task's due date at the press (null when it has none).
+   */
+  muteIssue(personId: string, issueId: string, reason: MuteReason, dueDate?: IsoDate | null): Promise<void>;
+  unmuteIssue(personId: string, issueId: string): Promise<void>;
 
   /**
    * What a message about an issue was built from: the newest delivered

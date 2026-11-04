@@ -2,6 +2,7 @@ import type {
   BoardRecord,
   IssueSnapshot,
   MuteReason,
+  MuteRecord,
   NewPerson,
   NewReminder,
   HonkRecord,
@@ -16,7 +17,7 @@ import { PersonConflictError, type Store } from '../../src/store/types';
 export class MemoryStore implements Store {
   readonly people: PersonRecord[] = [];
   readonly reminders: ReminderRecord[] = [];
-  readonly mutes = new Map<string, MuteReason>();
+  readonly mutes = new Map<string, { reason: MuteReason; dueDate: string | null }>();
   readonly state = new Map<string, string>();
   /** Seen issues by person id, then issue id; a null snapshot means recorded silently. */
   readonly seen = new Map<string, Map<string, IssueSnapshot | null>>();
@@ -212,9 +213,25 @@ export class MemoryStore implements Store {
     );
   }
 
-  muteIssue(personId: string, issueId: string, reason: MuteReason): Promise<void> {
+  listMutes(personId: string): Promise<MuteRecord[]> {
+    const prefix = `${personId}:`;
+    return Promise.resolve(
+      [...this.mutes.entries()]
+        .filter(([key]) => key.startsWith(prefix))
+        .map(([key, mute]) => ({ issueId: key.slice(prefix.length), reason: mute.reason, dueDate: mute.dueDate })),
+    );
+  }
+
+  muteIssue(personId: string, issueId: string, reason: MuteReason, dueDate: string | null = null): Promise<void> {
     const key = `${personId}:${issueId}`;
-    if (!this.mutes.has(key)) this.mutes.set(key, reason);
+    const existing = this.mutes.get(key);
+    if (!existing) this.mutes.set(key, { reason, dueDate: reason === 'DONE' ? dueDate : null });
+    else if (existing.reason === 'DONE' && reason === 'DONE') existing.dueDate = dueDate;
+    return Promise.resolve();
+  }
+
+  unmuteIssue(personId: string, issueId: string): Promise<void> {
+    this.mutes.delete(`${personId}:${issueId}`);
     return Promise.resolve();
   }
 
