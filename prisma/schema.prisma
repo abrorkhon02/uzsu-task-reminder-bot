@@ -1,0 +1,208 @@
+// Data model for the UzSU Germany task reminder bot.
+//
+// - Person: an executive from config/people.json who pressed /start. The
+//   email is the key of the config entry; telegram_id is what the bot
+//   matches from then on.
+// - SentReminder: the durable record that stops a reminder from being sent
+//   twice. A row is claimed before the message is sent and released again
+//   when the send fails (see src/services/reminders.ts).
+// - IssueMute: reminders switched off for one issue and one person, by
+//   "Stop reminding" or after "Done".
+// - BotState: small key/value rows, for example the date of the last
+//   completed daily run.
+// - Snooze: a one-off reminder for one issue and one person, scheduled by the
+//   "Tomorrow" button for a Berlin date.
+// - SeenIssue: an issue the bot has already seen assigned to a person, so a
+//   new assignment is announced once. Rows without a snapshot were recorded
+//   silently when the person was seeded.
+// - Honk: a message posted in a department topic about one task for one
+//   person (a reminder, a snoozed reminder or a new-task notice), with the
+//   state that drives its removal: live, handled (the person pressed a
+//   button; removed after 24 hours) or gone.
+// - Ping: the private message that goes with a silent group reminder, kept
+//   against the group message so it can be deleted when the person handles
+//   the reminder, or at the end of its Berlin day.
+// - DepartmentBoard: the Telegram message that holds a department's board,
+//   and whether it is pinned yet.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ReminderKind {
+  BEFORE
+  DUE
+  OVERDUE
+  SNOOZE
+}
+
+enum HonkKind {
+  BEFORE
+  DUE
+  OVERDUE
+  SNOOZE
+  NEW_TASK
+}
+
+enum HonkState {
+  live
+  handled
+  gone
+}
+
+enum MuteReason {
+  STOPPED
+  DONE
+}
+
+model Person {
+  id            String   @id @db.Uuid
+  email         String   @unique @db.VarChar(254)
+  // Null until the person presses /start or a button in the group; many rows may be null.
+  telegramId    BigInt?  @unique @map("telegram_id")
+  linearUserId  String   @map("linear_user_id") @db.VarChar(64)
+  linkedAt      DateTime @default(now()) @map("linked_at") @db.Timestamptz(3)
+  // Set once the person's existing issues were recorded as seen, silently.
+  seededAt      DateTime? @map("seeded_at") @db.Timestamptz(3)
+  // Set by /pause: no reminders and no new-task messages until this instant. Cleared when it passes or by /resume.
+  pausedUntil   DateTime? @map("paused_until") @db.Timestamptz(3)
+
+  reminders SentReminder[]
+  mutes     IssueMute[]
+  seen      SeenIssue[]
+  snoozes   Snooze[]
+
+  @@map("people")
+}
+
+model SentReminder {
+  id         String       @id @db.Uuid
+  issueId    String       @map("issue_id") @db.VarChar(64)
+  kind       ReminderKind
+  // The due date the reminder was for; for SNOOZE the Berlin date on which it was sent.
+  dueDate    DateTime     @map("due_date") @db.Date
+  personId   String       @map("person_id") @db.Uuid
+  identifier String       @db.VarChar(32)
+  title      String       @db.VarChar(512)
+  url        String       @db.VarChar(1024)
+  teamName   String       @map("team_name") @db.VarChar(128)
+  // The group chat the reminder was posted in; null for reminders sent privately before.
+  chatId     BigInt?      @map("chat_id")
+  claimedAt  DateTime     @default(now()) @map("claimed_at") @db.Timestamptz(3)
+  sentAt     DateTime?    @map("sent_at") @db.Timestamptz(3)
+  messageId  Int?         @map("message_id")
+
+  person Person @relation(fields: [personId], references: [id], onDelete: Cascade)
+
+  @@unique([personId, issueId, kind, dueDate], map: "sent_reminders_person_issue_kind_due_key")
+  @@index([personId, issueId])
+  @@index([chatId, messageId])
+  @@map("sent_reminders")
+}
+
+model IssueMute {
+  id        String     @id @db.Uuid
+  personId  String     @map("person_id") @db.Uuid
+  issueId   String     @map("issue_id") @db.VarChar(64)
+  reason    MuteReason
+  // The due date the task had when a DONE mute was set; null when it had none, and for mutes set before this column existed.
+  dueDate   DateTime?  @map("due_date") @db.Date
+  createdAt DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  person Person @relation(fields: [personId], references: [id], onDelete: Cascade)
+
+  @@unique([personId, issueId], map: "issue_mutes_person_issue_key")
+  @@map("issue_mutes")
+}
+
+model SeenIssue {
+  personId    String   @map("person_id") @db.Uuid
+  issueId     String   @map("issue_id") @db.VarChar(64)
+  firstSeenAt DateTime @default(now()) @map("first_seen_at") @db.Timestamptz(3)
+  identifier  String?  @db.VarChar(32)
+  title       String?  @db.VarChar(512)
+  url         String?  @db.VarChar(1024)
+  teamName    String?  @map("team_name") @db.VarChar(128)
+  // Where the announcement was posted, for the buttons under it.
+  chatId      BigInt?  @map("chat_id")
+  messageId   Int?     @map("message_id")
+
+  person Person @relation(fields: [personId], references: [id], onDelete: Cascade)
+
+  @@id([personId, issueId])
+  @@index([chatId, messageId])
+  @@map("seen_issues")
+}
+
+model Snooze {
+  personId  String   @map("person_id") @db.Uuid
+  issueId   String   @map("issue_id") @db.VarChar(64)
+  // The Berlin date on which the reminder is sent, at the reminder hour.
+  sendOn    DateTime @map("send_on") @db.Date
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  person Person @relation(fields: [personId], references: [id], onDelete: Cascade)
+
+  @@id([personId, issueId])
+  @@map("snoozes")
+}
+
+model Honk {
+  chatId      BigInt    @map("chat_id")
+  messageId   Int       @map("message_id")
+  personId    String    @map("person_id") @db.Uuid
+  issueId     String    @map("issue_id") @db.VarChar(64)
+  kind        HonkKind
+  // What the message was built from, for the one-line form it shrinks to.
+  identifier  String    @db.VarChar(32)
+  title       String    @db.VarChar(512)
+  url         String    @db.VarChar(1024)
+  postedAt    DateTime  @map("posted_at") @db.Timestamptz(3)
+  state       HonkState @default(live)
+  // For a handled honk: when it is removed.
+  removeAfter DateTime? @map("remove_after") @db.Timestamptz(3)
+
+  @@id([chatId, messageId])
+  @@index([personId, issueId, state])
+  @@index([state, removeAfter])
+  @@map("honks")
+}
+
+model Ping {
+  // The group message the ping belongs to.
+  groupChatId    BigInt   @map("group_chat_id")
+  groupMessageId Int      @map("group_message_id")
+  // The private message itself.
+  chatId         BigInt   @map("chat_id")
+  messageId      Int      @map("message_id")
+  sentAt         DateTime @map("sent_at") @db.Timestamptz(3)
+
+  @@id([groupChatId, groupMessageId])
+  @@index([sentAt])
+  @@map("pings")
+}
+
+model DepartmentBoard {
+  departmentKey String   @id @map("department_key") @db.VarChar(32)
+  chatId        BigInt   @map("chat_id")
+  topicId       Int      @map("topic_id")
+  messageId     Int      @map("message_id")
+  contentHash   String   @map("content_hash") @db.VarChar(64)
+  // False until pinning succeeded; every poll retries while false.
+  pinned        Boolean  @default(false)
+  updatedAt     DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@map("department_boards")
+}
+
+model BotState {
+  key   String @id @db.VarChar(64)
+  value String @db.VarChar(256)
+
+  @@map("bot_state")
+}

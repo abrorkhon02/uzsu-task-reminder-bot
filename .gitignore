@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+config/people.json
+config/departments.json
+*.log
+backups/
