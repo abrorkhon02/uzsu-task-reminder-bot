@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   createHarness,
@@ -90,5 +91,44 @@ describe('an entry with a telegramId', () => {
     await press(h, user(9001, 'Mallory', 'bekzod_n'), message, 'd:b1');
     expect(h.tg.answers.map((a) => a.text)).toEqual(['Only Bekzod can do this.']);
     expect(h.linear.writes).toEqual([]);
+  });
+});
+
+describe('a link stored for another account than the entry lists', () => {
+  const OTHER = 8123;
+
+  async function seedStale(): Promise<void> {
+    const person = await h.store.ensurePerson({ id: randomUUID(), email: 'amina.karimova@example.org', linearUserId: LINEAR_IDS.amina });
+    await h.store.linkTelegram(person.id, OTHER);
+  }
+
+  beforeEach(async () => {
+    h = await createHarness({ people: WITH_ID });
+    await seedStale();
+  });
+
+  it('is refused for the stored account on /start', async () => {
+    await h.send(privateText(user(OTHER, 'Mallory', 'aminak'), '/start'));
+    expect(h.tg.textsTo(OTHER)).toEqual([NOT_FOR_YOU]);
+    expect((await h.store.findPersonByEmail('amina.karimova@example.org'))!.telegramId).toBe(OTHER);
+  });
+
+  it('is replaced by /start from the configured account', async () => {
+    await link(h, TG.amina);
+    expect(h.tg.lastTextTo(TG.amina.id)).toContain('Hello, Amina Karimova.');
+    expect((await h.store.findPersonByEmail('amina.karimova@example.org'))!.telegramId).toBe(TG.amina.id);
+    expect(await h.store.findPersonByTelegramId(OTHER)).toBeNull();
+  });
+
+  it('is refused for the stored account on a button press and accepted for the configured account', async () => {
+    h.linear.setIssue(makeIssue({ id: 'a1', identifier: 'OPS-3', dueDate: '2026-10-28', assigneeId: LINEAR_IDS.amina }));
+    await h.app.reminders.run();
+    const message = h.tg.latestIn(GROUP.chatId, GROUP.opsTopic);
+    await press(h, user(OTHER, 'Mallory', 'x'), message, 'd:a1');
+    expect(h.tg.answers.map((a) => a.text)).toEqual(['Only Amina can do this.']);
+    expect(h.linear.writes).toEqual([]);
+    await press(h, TG.amina, message, 'd:a1');
+    expect(h.linear.writes.length).toBeGreaterThan(0);
+    expect((await h.store.findPersonByEmail('amina.karimova@example.org'))!.telegramId).toBe(TG.amina.id);
   });
 });

@@ -66,7 +66,7 @@ export function groupCommands(options: GroupCommandOptions): Composer<BotContext
       await removeCommand(ctx);
       const connected = await members.connect(ctx);
       if (!connected.ok) {
-        // A stranger or a username that belongs to another account is ignored; a Linear outage is worth a word.
+        // A stranger or an account that cannot be linked is ignored; a Linear outage is worth a word.
         if (connected.reason === 'linear') await answer(ctx, connected.text, ANSWER_LIFETIME_MS);
         return;
       }

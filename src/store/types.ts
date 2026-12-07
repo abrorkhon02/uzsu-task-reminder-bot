@@ -35,6 +35,13 @@ export interface Store {
    * the account belongs to another person.
    */
   linkTelegram(personId: string, telegramId: number): Promise<PersonRecord>;
+  /**
+   * Sets a person's Telegram account to `telegramId` when their stored id is
+   * still `expected` (null for none), replacing a stale link. Rejects with
+   * PersonConflictError when the stored id changed meanwhile or the account
+   * belongs to another person.
+   */
+  relinkTelegram(personId: string, expected: number | null, telegramId: number): Promise<PersonRecord>;
   /** Pauses a person's reminders and new-task messages until an instant. */
   setPause(personId: string, until: Date): Promise<void>;
   /**

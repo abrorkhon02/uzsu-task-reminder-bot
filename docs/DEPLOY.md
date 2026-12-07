@@ -123,6 +123,8 @@ Migrations are additive after the first deployment: the init migration is never 
 
 `20261103120000_honk_lifecycle` adds the `honks` table and its two enums (`HonkKind`, `HonkState`): one row for each reminder, snoozed reminder or new-task notice posted in a topic, with its state (live, handled, gone) and, for a handled one, its removal time. Additive; existing rows are untouched. Messages posted before the deployment have no row and stay in the topics. Deploy order: `migrate deploy`, then `pm2 restart`. The bot must be allowed to delete messages in the group for the cleanup to delete rather than cut messages to one line.
 
+Upgrade step for the release that links people by Telegram id: before deploying, every entry in the production `config/people.json` needs a numeric `telegramId`. An entry without one can no longer be linked, so that person is treated as a stranger: `/start`, group commands and buttons are refused for them. A person already linked through an earlier release who has no `telegramId` in the file keeps working until the entry gets one. When an entry has a `telegramId`, a stored link to a different Telegram account is treated as unlinked and is replaced the next time the account listed in the file presses `/start` or one of its buttons.
+
 ## 3. Start and update with PM2
 
 First start:
