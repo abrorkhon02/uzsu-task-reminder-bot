@@ -2,11 +2,13 @@
   {
     "name": "Example Person",
     "telegramUsername": "example_person",
+    "telegramId": 123456789,
     "linearEmail": "example.person@example.org"
   },
   {
     "name": "Another Example",
     "telegramUsername": "another_example",
+    "telegramId": 987654321,
     "linearEmail": "another.example@example.org"
   }
 ]

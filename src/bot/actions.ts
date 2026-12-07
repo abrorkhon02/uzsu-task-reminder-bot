@@ -60,15 +60,15 @@ export function actionsComposer(options: ActionOptions): Composer<BotContext> {
 
   /**
    * Whether the presser is `owner`: by stored Telegram id, or, while the
-   * owner has none, by the Telegram username of their entry in people.json,
-   * in which case the id is stored (the person is linked). Anyone else is
+   * owner has none, by the Telegram id of their entry in people.json, in
+   * which case the id is stored (the person is linked). Anyone else is
    * refused with a short toast and nothing changes.
    */
   async function allowOwner(ctx: BotContext, owner: PersonRecord | null, fallbackName?: string | null): Promise<boolean> {
     const entry: PersonEntry | undefined = owner ? people.findByEmail(owner.email) : undefined;
     if (owner && entry && ctx.from) {
       if (owner.telegramId === ctx.from.id) return true;
-      if (owner.telegramId === null && ctx.from.username?.toLowerCase() === entry.telegramUsername.toLowerCase()) {
+      if (owner.telegramId === null && entry.telegramId === ctx.from.id) {
         try {
           await store.linkTelegram(owner.id, ctx.from.id);
           logger.info({ event: 'person_linked' }, 'person linked');

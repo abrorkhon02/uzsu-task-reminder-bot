@@ -113,7 +113,8 @@ export class NewTaskService {
 
     const seen = await store.seenIssueIds(person.id);
     // An issue that left the person (reassigned, closed) is forgotten, so coming back counts as new.
-    await store.pruneSeen(person.id, mine.map((issue) => issue.id));
+    // An empty answer is not trusted for this: a lost view of Linear would make the whole backlog new again.
+    if (mine.length > 0) await store.pruneSeen(person.id, mine.map((issue) => issue.id));
     for (const issue of mine) {
       if (seen.has(issue.id)) continue;
       if (!isOpen(issue, doneStateName)) {

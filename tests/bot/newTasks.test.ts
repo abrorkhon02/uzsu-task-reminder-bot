@@ -94,6 +94,20 @@ describe('the first poll', () => {
   });
 });
 
+describe('an empty answer from Linear', () => {
+  it('keeps what a person has seen, so the tasks are not announced again when they come back', async () => {
+    await seeded();
+    const hidden = [...h.linear.issues.values()].filter((issue) => issue.assigneeId === LINEAR_IDS.amina);
+    for (const issue of hidden) h.linear.issues.delete(issue.id);
+
+    await h.app.poll();
+    for (const issue of hidden) h.linear.setIssue(issue);
+    await h.app.poll();
+
+    expect(ops()).toEqual([]);
+  });
+});
+
 describe('a new assignment', () => {
   it('is posted in the department topic with the mention, the task, its team, its due date, four buttons and silently', async () => {
     await seeded();

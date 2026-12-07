@@ -64,7 +64,7 @@ Never set `DEBUG=grammy*` in this environment: grammY's debug output prints upda
 
 ### People config
 
-`config/people.json` is not in the repository. Create it on the server from `config/people.example.json` with the real executives (name, Telegram username without `@`, Linear email), then `chmod 600 config/people.json`. The bot validates it at boot and refuses to start on any error.
+`config/people.json` is not in the repository. Create it on the server from `config/people.example.json` with the real executives (name, Telegram username without `@`, numeric Telegram id, Linear email), then `chmod 600 config/people.json`. The bot validates it at boot and refuses to start on any error.
 
 ### Departments config (required)
 
@@ -176,7 +176,7 @@ Events worth knowing:
 | `new_task_poll` | One new-task poll finished: `people`, `pinged`, `noPing`, `paused`, `noDepartment`, `seeded`, `announced`, `held` (kept for the quiet hours), `failures`. |
 | `new_task_send_failed` | A new-task message could not be sent; retried at the next poll (code 403, the bot may not post in the topic, is not retried). |
 | `group_answer_failed` | A silent answer to a group command could not be sent. |
-| `person_linked` | A person's Telegram account was linked, by `/start` or by the first matching button press in the group. |
+| `person_linked` | A person's Telegram account was linked, by `/start`, a group command or the first button press from the account whose id is listed in `config/people.json`. |
 | `left_unknown_chat` | The bot was added to a group or channel and left it. |
 | `done_comment_failed` | A task was moved by Done but the Linear comment failed. |
 
@@ -228,7 +228,7 @@ gunzip -c ~/backups/uzsu_task_reminder-YYYY-MM-DD.sql.gz | psql --dbname=uzsu_ta
 2. Group use. `/setjoingroups` must stay `Enable`d: the bot has to be added to the department group. It leaves every other group or channel it is added to.
 3. Each executive presses Start once. Reminders are posted in the group, silently, and the bot pings the person concerned in a private message with sound; without Start there is no private chat and no ping (the group post still goes out). Start also enables `/tasks` and `/help` there.
 
-Being in `config/people.json` is the only authorisation: a Telegram user whose username matches an entry can link to it, by `/start` or by pressing a button on one of that person's messages in the group. Check the usernames when adding an entry, because a username can change hands; once linked, the Telegram id is what counts.
+An account is linked only when its numeric Telegram id equals the `telegramId` of an entry in `config/people.json`, by `/start`, a group command or a button press on one of that person's messages. The username never links an account. Get the id from the person (for example through @userinfobot) over a channel you trust, and write it into the entry. An entry without `telegramId` is never linked by the bot; its person has no private pings and cannot use the buttons until the id is added or the link is set in the database (section 6).
 
 ### Department group
 
@@ -257,7 +257,7 @@ Comments added by the Done button appear as written by the key's user, with the 
 
 All statements run as the `taskreminderbot` role against `uzsu_task_reminder`.
 
-**Add an executive.** Add the entry to `config/people.json` and add the Linear email to the right department's `members` in `config/departments.json`, then restart the bot. The person is seeded at the next poll and needs no Start; their first button press in the group links their Telegram account.
+**Add an executive.** Add the entry to `config/people.json` and add the Linear email to the right department's `members` in `config/departments.json`, then restart the bot. Include the person's `telegramId`. The person is seeded at the next poll and needs no Start; their first button press in the group links their Telegram account.
 
 **Remove an executive.** Delete the entry from `config/people.json` and restart. Their reminders and buttons stop at once. To also delete the stored link, reminders and mutes:
 
@@ -265,7 +265,7 @@ All statements run as the `taskreminderbot` role against `uzsu_task_reminder`.
 DELETE FROM people WHERE email = 'person@example.org';
 ```
 
-**Reset a link** (new Telegram account, or a username that changed hands). Clear the stored Telegram id; the next Start or matching button press from the right account links it again. The person's mutes and sent reminders stay:
+**Reset a link** (new Telegram account, or a username that changed hands). Clear the stored Telegram id; the next Start or button press from the account whose id is in `telegramId` links it again (correct `telegramId` in `config/people.json` first when the account changed). The person's mutes and sent reminders stay:
 
 ```sql
 UPDATE people SET telegram_id = NULL WHERE email = 'person@example.org';

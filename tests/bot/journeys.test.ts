@@ -120,7 +120,7 @@ describe('/start', () => {
     await link(h, TG.amina);
     const impostor = user(8123, 'Mallory', 'AMINAK');
     await h.send(privateText(impostor, '/start'));
-    expect(h.tg.textsTo(impostor.id)).toEqual(['Your entry is already connected to another Telegram account. Please ask IT to reset it.']);
+    expect(h.tg.textsTo(impostor.id)).toEqual(['This bot is for UzSU Germany executives only.']);
     expect(await h.store.listPeople()).toHaveLength(1);
     expect((await h.store.findPersonByTelegramId(TG.amina.id))?.telegramId).toBe(TG.amina.id);
   });
