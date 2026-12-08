@@ -189,6 +189,20 @@ describe('the end of a pause', () => {
     expect(h.tg.message(GROUP.chatId, back.messageId!).html).toContain(`<a href="tg://user?id=${TG.amina.id}">Amina</a>`);
   });
 
+  it('mentions by username, not by a stale stored Telegram id, when the stored id differs from people.json', async () => {
+    const person = (await h.store.findPersonByEmail('amina.karimova@example.org'))!;
+    await h.store.relinkTelegram(person.id, TG.amina.id, 9999);
+    h.now.value = PAUSE_END;
+
+    await h.app.reminders.run();
+
+    const back = h.tg.messagesIn(GROUP.chatId, GROUP.opsTopic)[0]!;
+    const html = h.tg.message(GROUP.chatId, back.messageId!).html;
+    expect(html).toContain('@AminaK');
+    expect(html).not.toContain('tg://user');
+    expect(html).not.toContain('9999');
+  });
+
   it('is announced by the new-task poll when that comes first', async () => {
     h.now.value = PAUSE_END;
     await h.app.poll();

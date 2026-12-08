@@ -168,6 +168,7 @@ export class NewTaskService {
       const ping = await pingPrivately(
         { api, logger, store, now: this.options.clock() },
         person,
+        entry,
         { kind: 'new task', departmentName: department.name, issue: snapshot },
         { chatId, topicId: department.topicId, messageId: sent.message_id },
       );

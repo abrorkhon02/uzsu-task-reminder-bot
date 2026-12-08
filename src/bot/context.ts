@@ -1,6 +1,7 @@
 import type { Context } from 'grammy';
 import type { PeopleDirectory, PersonEntry } from '../config';
 import type { PersonRecord } from '../domain/types';
+import { effectiveTelegramId } from '../services/roster';
 import type { Store } from '../store/types';
 
 export type BotContext = Context;
@@ -9,16 +10,6 @@ export type BotContext = Context;
 export interface Member {
   person: PersonRecord;
   entry: PersonEntry;
-}
-
-/**
- * The Telegram id a person is linked to, as far as people.json allows it.
- * When the entry lists a telegramId the stored id must equal it; a stored id
- * that differs is a stale link and counts as no link.
- */
-export function effectiveTelegramId(person: PersonRecord, entry: PersonEntry): number | null {
-  if (entry.telegramId !== undefined && person.telegramId !== entry.telegramId) return null;
-  return person.telegramId;
 }
 
 /**

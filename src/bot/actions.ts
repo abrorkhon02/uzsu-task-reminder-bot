@@ -10,7 +10,8 @@ import { isOpen, isRemoved, snapshotOf } from '../services/issues';
 import { HANDLED_LIFETIME_MS } from '../services/honks';
 import { dismissPing } from '../services/pings';
 import { PersonConflictError, type Store } from '../store/types';
-import { effectiveTelegramId, type BotContext } from './context';
+import { effectiveTelegramId } from '../services/roster';
+import type { BotContext } from './context';
 import { DONE_PREFIX, GOT_IT_PREFIX, SNOOZE_PREFIX, STOP_PREFIX } from './keyboards';
 
 export interface ActionOptions {

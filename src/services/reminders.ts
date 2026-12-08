@@ -282,6 +282,7 @@ export class ReminderService {
     const ping = await pingPrivately(
       { api, logger, store, now: this.options.clock() },
       person,
+      entry,
       { kind: 'reminder', departmentName: department.name, issue: snapshot },
       { chatId, topicId: department.topicId, messageId },
     );

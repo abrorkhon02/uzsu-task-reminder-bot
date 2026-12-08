@@ -3,7 +3,9 @@ import { button, pingText } from '../copy';
 import type { IssueSnapshot, PersonRecord } from '../domain/types';
 import { berlinDate, berlinInstant } from '../domain/dates';
 import { logError, type Logger } from '../logger';
+import type { PersonEntry } from '../config';
 import type { Store } from '../store/types';
+import { effectiveTelegramId } from './roster';
 
 export interface PingDeps {
   api: Pick<Api, 'sendMessage'>;
@@ -31,26 +33,29 @@ export type PingOutcome = 'sent' | 'no-telegram-id' | 'failed';
  * silently in the group: group messages do not notify anyone, a private
  * message does. The ping is best effort and never retried. It cannot fail the
  * group post: nothing is thrown, and no claim is touched. A person without a
- * Telegram id (who never pressed Start) is skipped and leaves no row. A sent
+ * Telegram id (who never pressed Start), or whose stored id differs from the
+ * one listed in people.json, is skipped and leaves no row. A sent
  * ping is recorded against the group message, which is what removes it
  * later (see dismissPing and PingCleanup).
  */
 export async function pingPrivately(
   deps: PingDeps,
   person: PersonRecord,
+  entry: PersonEntry,
   about: { kind: 'reminder' | 'new task'; departmentName: string; issue: IssueSnapshot },
   where: { chatId: number; topicId: number; messageId: number },
 ): Promise<PingOutcome> {
-  if (person.telegramId === null) return 'no-telegram-id';
+  const telegramId = effectiveTelegramId(person, entry);
+  if (telegramId === null) return 'no-telegram-id';
   try {
     const url = groupMessageUrl(where.chatId, where.topicId, where.messageId);
-    const sent = await deps.api.sendMessage(person.telegramId, pingText(about.kind, about.departmentName, about.issue), {
+    const sent = await deps.api.sendMessage(telegramId, pingText(about.kind, about.departmentName, about.issue), {
       ...(url ? { reply_markup: new InlineKeyboard().url(button.openInGroup, url) } : {}),
     });
     const record = {
       groupChatId: where.chatId,
       groupMessageId: where.messageId,
-      chatId: person.telegramId,
+      chatId: telegramId,
       messageId: sent.message_id,
       sentAt: deps.now,
     };
