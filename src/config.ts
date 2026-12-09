@@ -38,6 +38,8 @@ export const personSchema = z
       .string()
       .regex(/^[A-Za-z][A-Za-z0-9_]{4,31}$/, 'must be a Telegram username without the @'),
     linearEmail: z.email().max(254),
+    // The bot links an account to this entry only by this id; an entry without it is never linked by username.
+    telegramId: z.number().int().positive().optional(),
   })
   .strict();
 
@@ -48,6 +50,7 @@ export const peopleSchema = z
   .superRefine((people, ctx) => {
     const usernames = new Set<string>();
     const emails = new Set<string>();
+    const ids = new Set<number>();
     people.forEach((person, index) => {
       const username = person.telegramUsername.toLowerCase();
       if (usernames.has(username)) {
@@ -59,6 +62,12 @@ export const peopleSchema = z
         ctx.addIssue({ code: 'custom', path: [index, 'linearEmail'], message: 'listed twice' });
       }
       emails.add(email);
+      if (person.telegramId !== undefined) {
+        if (ids.has(person.telegramId)) {
+          ctx.addIssue({ code: 'custom', path: [index, 'telegramId'], message: 'listed twice' });
+        }
+        ids.add(person.telegramId);
+      }
     });
   });
 
@@ -184,20 +193,20 @@ export function loadDepartments(path: string): DepartmentsConfig | null {
   return parseDepartments(raw);
 }
 
-/** The configured executives, looked up by Telegram username or by Linear email, both case-insensitively. */
+/** The configured executives, looked up by Telegram id, or by Linear email (case-insensitively). */
 export class PeopleDirectory {
-  private readonly byUsername = new Map<string, PersonEntry>();
+  private readonly byTelegramId = new Map<number, PersonEntry>();
   private readonly byEmail = new Map<string, PersonEntry>();
 
   constructor(readonly entries: readonly PersonEntry[]) {
     for (const entry of entries) {
-      this.byUsername.set(entry.telegramUsername.toLowerCase(), entry);
+      if (entry.telegramId !== undefined) this.byTelegramId.set(entry.telegramId, entry);
       this.byEmail.set(entry.linearEmail.toLowerCase(), entry);
     }
   }
 
-  findByUsername(username: string | undefined): PersonEntry | undefined {
-    return username ? this.byUsername.get(username.toLowerCase()) : undefined;
+  findByTelegramId(telegramId: number): PersonEntry | undefined {
+    return this.byTelegramId.get(telegramId);
   }
 
   findByEmail(email: string): PersonEntry | undefined {

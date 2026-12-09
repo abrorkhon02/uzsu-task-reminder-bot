@@ -76,6 +76,19 @@ describe('people', () => {
   });
 });
 
+describe('relinkTelegram', () => {
+  it('replaces the expected account only', async () => {
+    const a = await store.ensurePerson({ id: randomUUID(), email: 'a@example.org', linearUserId: 'lu-a' });
+    const b = await store.ensurePerson({ id: randomUUID(), email: 'b@example.org', linearUserId: 'lu-b' });
+    await store.linkTelegram(a.id, 7001);
+    await store.linkTelegram(b.id, 7002);
+    await expect(store.relinkTelegram(a.id, 7999, 7003)).rejects.toBeInstanceOf(PersonConflictError);
+    await expect(store.relinkTelegram(a.id, 7001, 7002)).rejects.toBeInstanceOf(PersonConflictError);
+    expect((await store.relinkTelegram(a.id, 7001, 7003)).telegramId).toBe(7003);
+    expect((await store.findPersonByTelegramId(7001))).toBeNull();
+  });
+});
+
 describe('message owners', () => {
   it('finds the person of a group reminder and of a group announcement', async () => {
     const a = await person(7001, 'a@example.org');

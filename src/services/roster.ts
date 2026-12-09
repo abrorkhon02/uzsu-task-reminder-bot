@@ -5,6 +5,16 @@ import type { LinearClient } from '../linear/types';
 import { logError, type Logger } from '../logger';
 import type { Store } from '../store/types';
 
+/**
+ * The Telegram id a person is linked to, as far as people.json allows it.
+ * When the entry lists a telegramId the stored id must equal it; a stored id
+ * that differs is a stale link and counts as no link.
+ */
+export function effectiveTelegramId(person: PersonRecord, entry: PersonEntry): number | null {
+  if (entry.telegramId !== undefined && person.telegramId !== entry.telegramId) return null;
+  return person.telegramId;
+}
+
 /** A person of config/people.json with the Linear user resolved from their email. */
 export interface RosterMember {
   person: PersonRecord;

@@ -130,6 +130,21 @@ export class PrismaStore implements Store {
     return toPerson(row);
   }
 
+  async relinkTelegram(personId: string, expected: number | null, telegramId: number): Promise<PersonRecord> {
+    try {
+      const result = await this.prisma.person.updateMany({
+        where: { id: personId, telegramId: expected === null ? null : BigInt(expected) },
+        data: { telegramId: BigInt(telegramId) },
+      });
+      if (result.count === 0) throw new PersonConflictError('stored account changed');
+    } catch (error) {
+      if (isUniqueViolation(error)) throw new PersonConflictError('account belongs to another person');
+      throw error;
+    }
+    const row = await this.prisma.person.findUniqueOrThrow({ where: { id: personId } });
+    return toPerson(row);
+  }
+
   async setPause(personId: string, until: Date): Promise<void> {
     await this.prisma.person.update({ where: { id: personId }, data: { pausedUntil: until } });
   }

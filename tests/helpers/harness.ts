@@ -28,9 +28,9 @@ export const TG = {
 export const LINEAR_IDS = { amina: 'lu-amina', bek: 'lu-bek', dilnoza: 'lu-dilnoza' };
 
 export const PEOPLE_CONFIG = [
-  { name: 'Amina Karimova', telegramUsername: 'AminaK', linearEmail: 'Amina.Karimova@example.org' },
-  { name: 'Bekzod Nurov', telegramUsername: 'bekzod_n', linearEmail: 'bekzod@example.org' },
-  { name: 'Dilnoza Saidova', telegramUsername: 'dilnoza_s', linearEmail: 'dilnoza@example.org' },
+  { name: 'Amina Karimova', telegramUsername: 'AminaK', telegramId: 7001, linearEmail: 'Amina.Karimova@example.org' },
+  { name: 'Bekzod Nurov', telegramUsername: 'bekzod_n', telegramId: 7002, linearEmail: 'bekzod@example.org' },
+  { name: 'Dilnoza Saidova', telegramUsername: 'dilnoza_s', telegramId: 7003, linearEmail: 'dilnoza@example.org' },
 ];
 
 /** The department group of the tests: the Operations topic holds Amina and Bek, Finance holds Dilnoza. */

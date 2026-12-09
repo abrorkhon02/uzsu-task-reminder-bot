@@ -1,11 +1,14 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { groupMessageUrl } from '../../src/services/pings';
+import { PeopleDirectory, parsePeople } from '../../src/config';
+import { groupMessageUrl, pingPrivately } from '../../src/services/pings';
+import { snapshotOf } from '../../src/services/issues';
 import {
   createHarness,
   GROUP,
   LINEAR_IDS,
   link,
   makeIssue,
+  PEOPLE_CONFIG,
   press,
   testPrisma,
   TG,
@@ -244,3 +247,71 @@ describe('the texts', () => {
     expect(h.tg.lastTextTo(TG.amina.id)).toContain('sends them a private message with a button that opens the group message');
   });
 });
+
+describe('the ping and the mention when the stored Telegram id differs from people.json', () => {
+  const STALE_ID = 9999;
+  const AMINA_EMAIL = 'amina.karimova@example.org';
+
+  async function staleAmina(): Promise<void> {
+    const person = (await h.store.findPersonByEmail(AMINA_EMAIL))!;
+    await h.store.relinkTelegram(person.id, TG.amina.id, STALE_ID);
+  }
+
+  it('sends no private ping after a group reminder and mentions by username, not by the stale id', async () => {
+    await staleAmina();
+    assign({ id: 'i1', identifier: 'OPS-1', title: 'Book the hall', dueDate: TODAY });
+
+    const summary = await h.app.reminders.run();
+
+    expect(summary).toMatchObject({ sent: 1, pinged: 0, noPing: 1, failures: 0 });
+    expect(h.tg.callsOf('sendMessage').filter((c) => (c.payload.chat_id as number) > 0)).toEqual([]);
+    const group = h.tg.messagesIn(GROUP.chatId, GROUP.opsTopic)[0]!;
+    const html = h.tg.message(GROUP.chatId, group.messageId!).html;
+    expect(html).toContain('@AminaK');
+    expect(html).not.toContain('tg://user');
+    expect(html).not.toContain(String(STALE_ID));
+  });
+
+  it('sends no private ping after a new-task announcement', async () => {
+    await staleAmina();
+    await h.app.newTasks.run();
+    assign({ id: 'n1', identifier: 'OPS-5', title: 'Fresh task' });
+    h.tg.reset();
+
+    const summary = await h.app.newTasks.run();
+
+    expect(summary).toMatchObject({ announced: 1, pinged: 0, noPing: 1 });
+    expect(h.tg.callsOf('sendMessage').filter((c) => (c.payload.chat_id as number) > 0)).toEqual([]);
+  });
+
+  it('pingPrivately returns no-telegram-id and sends nothing for a stale stored id', async () => {
+    await staleAmina();
+    const person = (await h.store.findPersonByEmail(AMINA_EMAIL))!;
+    const entry = new PeopleDirectory(parsePeople(PEOPLE_CONFIG)).findByEmail(AMINA_EMAIL)!;
+    h.tg.reset();
+
+    const outcome = await pingPrivately({ api: h.app.bot.api, logger: h.logger, store: h.store, now: h.now.value }, person, entry, ABOUT, WHERE);
+
+    expect(outcome).toBe('no-telegram-id');
+    expect(h.tg.callsOf('sendMessage')).toEqual([]);
+  });
+
+  it('pingPrivately sends to the stored id when it equals the id in people.json', async () => {
+    const person = (await h.store.findPersonByEmail(AMINA_EMAIL))!;
+    const entry = new PeopleDirectory(parsePeople(PEOPLE_CONFIG)).findByEmail(AMINA_EMAIL)!;
+    h.tg.reset();
+
+    const outcome = await pingPrivately({ api: h.app.bot.api, logger: h.logger, store: h.store, now: h.now.value }, person, entry, ABOUT, WHERE);
+
+    expect(outcome).toBe('sent');
+    expect(dms()).toHaveLength(1);
+    expect(h.tg.callsOf('sendMessage')[0]!.payload.chat_id).toBe(TG.amina.id);
+  });
+});
+
+const ABOUT = {
+  kind: 'reminder' as const,
+  departmentName: 'Operations',
+  issue: snapshotOf(makeIssue({ id: 'x1', identifier: 'OPS-9', title: 'Direct ping' })),
+};
+const WHERE = { chatId: GROUP.chatId, topicId: GROUP.opsTopic, messageId: 57 };

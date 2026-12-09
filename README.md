@@ -4,7 +4,7 @@ Telegram bot that reminds UzSU Germany executives about their Linear task deadli
 
 ## What it does
 
-- **Who.** Only the executives listed in `config/people.json`. The bot resolves each entry's Linear user by email and keeps a row per person (created on first use, without a Telegram id). A person is identified in the group by Telegram id once linked, and until then by the entry's Telegram username (ignoring case); the first button press that matches by username stores the Telegram id, so a later username change keeps working. `/start` in a private chat links the account too, but is optional. The bot leaves any group or channel it is added to, except the one department group named in `config/departments.json`.
+- **Who.** Only the executives listed in `config/people.json`. The bot resolves each entry's Linear user by email and keeps a row per person (created on first use, without a Telegram id). A person is identified by Telegram id once linked, and until then by the entry's `telegramId` in `config/people.json`; the first `/start`, command or button press from that account stores the id, so a later username change keeps working. A username alone never links an account: an entry without `telegramId` stays unlinked and its person is treated as a stranger until the operator adds the id or sets the link in the database (`docs/DEPLOY.md`). `/start` in a private chat links the account too, but is optional. The bot leaves any group or channel it is added to, except the one department group named in `config/departments.json`.
 - **Where.** Reminders and new-task messages go to the topic of the department whose `members` include the assignee's Linear email (`config/departments.json`), never to a private chat. An assignee who is not in `config/people.json`, or whose email is in no department, gets nothing (only a count is logged).
 - **Mention.** Each message has the assignee on a line of its own: a `tg://user?id=` text mention with the person's name once their Telegram id is known (it keeps notifying after a username change), otherwise `@username` from `config/people.json`. Messages are sent silently (`disable_notification`): the group is not pinged, and the mention still lands in the assignee's mentions. Because a silent message notifies nobody, each group post about one person (daily and snoozed reminders, new-task notices) is followed by a private message to that person, with sound: "🪿 Honk. You have a reminder in <Department>: <task>" (or "a new task"), with one button, `Open in group`, that opens the group message (`https://t.me/c/<chat id without -100>/<topic>/<message>`). The actions stay in the group. A person who never pressed `/start` has no Telegram id and gets no ping (only a count is logged); a ping that fails, for example with 403 when the bot is blocked, is logged and not retried, and never affects the group post or its dedup. The ping deletes itself: right away when the assignee handles the group message (`Done`, `Got it`, `Tomorrow` or `Stop for this task`), otherwise at the end of its Berlin day (the first poll after midnight; the five-minute poll and the startup poll both run the cleanup, and the record of each ping is stored, so a restart loses nothing). Telegram lets a bot delete its private messages only within 48 hours; an older ping is only dropped from the table. A failed delete is logged and the record removed. Pause and resume posts and board edits get no ping.
 - **Daily run.** Every day at 09:00 Europe/Berlin (daylight saving included; the hour is `REMINDER_HOUR`), the bot reads each person's open Linear tasks and posts one message per task when today (Berlin date) is:
@@ -20,7 +20,7 @@ Telegram bot that reminds UzSU Germany executives about their Linear task deadli
 
 ## Buttons under each reminder
 
-Four buttons in two rows, `Done` `Got it` / `Tomorrow` `Stop for this task`. The task title in the text is the link to Linear. The group is shared, so every button works for the assignee only. The bot identifies the person who pressed by stored Telegram id or, while none is stored, by matching their Telegram username (ignoring case) to the assignee's entry in `config/people.json`; that first match stores the id. Anyone else gets the short notice "Only <first name> can do this." and nothing changes, in Telegram or in Linear.
+Four buttons in two rows, `Done` `Got it` / `Tomorrow` `Stop for this task`. The task title in the text is the link to Linear. The group is shared, so every button works for the assignee only. The bot identifies the person who pressed by stored Telegram id or, while none is stored, by matching their Telegram id to the `telegramId` of the assignee's entry in `config/people.json`; that first match stores the id. Anyone else gets the short notice "Only <first name> can do this." and nothing changes, in Telegram or in Linear.
 
 | Button | Effect |
 |---|---|
@@ -32,6 +32,7 @@ Four buttons in two rows, `Done` `Got it` / `Tomorrow` `Stop for this task`. The
 ## New-task messages
 
 - A task counts as new for a person when the bot has not seen it assigned to that person before. A reassignment to a person is new for them; a task that leaves a person (reassigned or closed) is forgotten, so it is new again if it returns.
+- A poll that returns no tasks for a person who has been seeded forgets nothing, so tasks that reappear are not announced again.
 - A person's first poll only records their current tasks, whether that is the first poll after deployment or the first poll after the person was added to `config/people.json`. Nobody is flooded with their backlog.
 - Tasks already in the `DONE_STATE_NAME` state, or completed or canceled, are never announced.
 - The buttons on such a message behave exactly as on a reminder, including the assignee-only rule.
@@ -89,7 +90,7 @@ In a private chat, with the bot. Reminders do not depend on the commands, but `/
 
 In the department group, in any topic including General: `/pause [Nd]`, `/resume`, `/tasks`, `/board` and `/help`, also in the form `/pause@<bot username> 3d`. They act on the sender only:
 
-- Only people in `config/people.json` may use them (matched by stored Telegram id, else by username ignoring case, which links the person as in private chat). From anyone else the command is ignored without an answer.
+- Only people in `config/people.json` may use them (matched by stored Telegram id, else by the `telegramId` of their entry, which links the person as in private chat). From anyone else the command is ignored without an answer.
 - The command message is deleted at once (when the bot may; a failure is ignored).
 - `/pause` and `/resume` behave as in private chat. The visible "⏸ <Name> paused reminders until <date>." and "▶️ <Name>'s reminders are back." lines are posted in the topic of the sender's department, wherever the command was sent, and are removed after 20 seconds. When the command was sent in that same topic, the line is the only message. When it was sent in another topic (or the sender has no department topic), a silent confirmation with the end date is answered there and removed after 20 seconds as well.
 - `/tasks` lists the sender's own open tasks, the same content as in private chat, silently in the topic of the command, and disappears after 60 seconds.
@@ -140,7 +141,7 @@ Copy `.env.example` to `.env` (server only, mode 600). A variable left empty cou
 ]
 ```
 
-`telegramUsername` is written without the `@`. The file is validated at startup; usernames and emails must be unique. Removing an entry switches that person's reminders and buttons off at the next start. A person is linked to one entry only: when an entry is already linked to another Telegram account, `/start` from a different account with the same username is refused, and so are Done and Stop from it (see `docs/DEPLOY.md` for resetting a link). For the mention to notify a person, the person must be a member of the group.
+`telegramUsername` is written without the `@` and is used for the mention until the person is linked. `telegramId` is optional: the numeric id of the person's Telegram account (the person can read it from a bot such as @userinfobot). Only an account with that id is linked to the entry; without it the entry cannot be linked by the bot. The file is validated at startup; usernames and emails must be unique. Removing an entry switches that person's reminders and buttons off at the next start. A person is linked to one entry only: when an entry is already linked to another Telegram account, `/start` from a different account is refused, and so are Done and Stop from it (see `docs/DEPLOY.md` for resetting a link). For the mention to notify a person, the person must be a member of the group.
 
 ## Development
 

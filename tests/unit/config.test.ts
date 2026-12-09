@@ -71,6 +71,8 @@ describe('parsePeople', () => {
     ['a missing name', [{ telegramUsername: 'AminaK', linearEmail: 'amina@example.org' }]],
     ['an unknown field', [{ ...entry, role: 'chair' }]],
     ['a username listed twice, in another case', [entry, { ...entry, telegramUsername: 'aminak', linearEmail: 'other@example.org' }]],
+    ['a Telegram id listed twice', [{ ...entry, telegramId: 7001 }, { ...entry, telegramUsername: 'other_user', linearEmail: 'other@example.org', telegramId: 7001 }]],
+    ['a Telegram id that is not a positive whole number', [{ ...entry, telegramId: -5 }]],
     ['an email listed twice, in another case', [entry, { ...entry, telegramUsername: 'other_user', linearEmail: 'AMINA@example.org' }]],
   ])('rejects %s', (_label, raw) => {
     expect(() => parsePeople(raw)).toThrow(ConfigError);
@@ -88,14 +90,15 @@ describe('parsePeople', () => {
 
 describe('PeopleDirectory', () => {
   const directory = new PeopleDirectory(
-    parsePeople([{ name: 'Amina Karimova', telegramUsername: 'AminaK', linearEmail: 'Amina@Example.org' }]),
+    parsePeople([
+      { name: 'Amina Karimova', telegramUsername: 'AminaK', telegramId: 7001, linearEmail: 'Amina@Example.org' },
+      { name: 'No Id', telegramUsername: 'no_id_user', linearEmail: 'noid@example.org' },
+    ]),
   );
 
-  it('finds by username ignoring case', () => {
-    expect(directory.findByUsername('aminak')?.name).toBe('Amina Karimova');
-    expect(directory.findByUsername('AMINAK')?.name).toBe('Amina Karimova');
-    expect(directory.findByUsername('someone_else')).toBeUndefined();
-    expect(directory.findByUsername(undefined)).toBeUndefined();
+  it('finds by Telegram id, and never by username', () => {
+    expect(directory.findByTelegramId(7001)?.name).toBe('Amina Karimova');
+    expect(directory.findByTelegramId(7002)).toBeUndefined();
   });
 
   it('finds by email ignoring case', () => {

@@ -77,6 +77,17 @@ export class MemoryStore implements Store {
     return Promise.resolve(person);
   }
 
+  relinkTelegram(personId: string, expected: number | null, telegramId: number): Promise<PersonRecord> {
+    const person = this.people.find((p) => p.id === personId);
+    if (!person) return Promise.reject(new Error('unknown person'));
+    if (person.telegramId !== expected) return Promise.reject(new PersonConflictError('stored account changed'));
+    if (this.people.some((p) => p.id !== personId && p.telegramId === telegramId)) {
+      return Promise.reject(new PersonConflictError('account belongs to another person'));
+    }
+    person.telegramId = telegramId;
+    return Promise.resolve(person);
+  }
+
   setPause(personId: string, until: Date): Promise<void> {
     const person = this.people.find((p) => p.id === personId);
     if (person) person.pausedUntil = until;

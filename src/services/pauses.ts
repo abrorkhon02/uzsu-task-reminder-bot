@@ -4,6 +4,7 @@ import { departmentOf, type DepartmentsConfig, type PersonEntry } from '../confi
 import type { PersonRecord } from '../domain/types';
 import { logError, type Logger } from '../logger';
 import type { Store } from '../store/types';
+import { effectiveTelegramId } from './roster';
 
 /** How long the pause and resume lines stay in the topic. */
 export const NOTICE_LIFETIME_MS = 20 * 1000;
@@ -20,9 +21,9 @@ export function isPaused(person: Pick<PersonRecord, 'pausedUntil'>, now: Date): 
   return person.pausedUntil !== null && now < person.pausedUntil;
 }
 
-/** The mention of a person as the group sees it: by Telegram id once known, else by username. */
+/** The mention of a person as the group sees it: by Telegram id once known and still matching people.json, else by username. */
 export function mentionOf(person: PersonRecord, entry: PersonEntry): string {
-  return mention(entry.name, entry.telegramUsername, person.telegramId);
+  return mention(entry.name, entry.telegramUsername, effectiveTelegramId(person, entry));
 }
 
 /**

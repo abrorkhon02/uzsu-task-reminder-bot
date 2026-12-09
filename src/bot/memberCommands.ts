@@ -46,19 +46,16 @@ export function createMemberCommands(options: MemberCommandOptions) {
 
   /**
    * The sender as a member, linked to their config entry on first use: by
-   * Telegram id when already linked, else by username through the entry's
-   * Linear email. Says nothing itself.
+   * Telegram id when already linked, else through the entry that lists their
+   * Telegram id in people.json (a stored id that differs from the entry is
+   * replaced). A username alone never links. Says nothing itself.
    */
   async function connect(ctx: BotContext): Promise<Connected> {
     const known = await identify(ctx, store, people);
     if (known) return { ok: true, member: known, fresh: false };
-    const entry = people.findByUsername(ctx.from?.username);
+    const entry = ctx.from ? people.findByTelegramId(ctx.from.id) : undefined;
     if (!ctx.from || !entry) return { ok: false, reason: 'stranger', text: copy.notForYou };
     let person = await store.findPersonByEmail(entry.linearEmail);
-    if (person?.telegramId != null) {
-      // The entry belongs to another Telegram account (a username that changed hands).
-      return { ok: false, reason: 'elsewhere', text: copy.startAlreadyLinkedElsewhere };
-    }
     if (!person) {
       let user;
       try {
@@ -71,7 +68,8 @@ export function createMemberCommands(options: MemberCommandOptions) {
       person = await store.ensurePerson({ id: randomUUID(), email: entry.linearEmail, linearUserId: user.id });
     }
     try {
-      const linked = await store.linkTelegram(person.id, ctx.from.id);
+      // A stored id that differs from the entry is a stale link and is replaced.
+      const linked = await store.relinkTelegram(person.id, person.telegramId, ctx.from.id);
       logger.info({ event: 'person_linked' }, 'person linked');
       return { ok: true, member: { person: linked, entry }, fresh: true };
     } catch (error) {

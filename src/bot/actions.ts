@@ -10,6 +10,7 @@ import { isOpen, isRemoved, snapshotOf } from '../services/issues';
 import { HANDLED_LIFETIME_MS } from '../services/honks';
 import { dismissPing } from '../services/pings';
 import { PersonConflictError, type Store } from '../store/types';
+import { effectiveTelegramId } from '../services/roster';
 import type { BotContext } from './context';
 import { DONE_PREFIX, GOT_IT_PREFIX, SNOOZE_PREFIX, STOP_PREFIX } from './keyboards';
 
@@ -60,17 +61,19 @@ export function actionsComposer(options: ActionOptions): Composer<BotContext> {
 
   /**
    * Whether the presser is `owner`: by stored Telegram id, or, while the
-   * owner has none, by the Telegram username of their entry in people.json,
-   * in which case the id is stored (the person is linked). Anyone else is
-   * refused with a short toast and nothing changes.
+   * owner has none (or a stored id that differs from the entry in
+   * people.json), by the Telegram id of that entry, in which case the id is
+   * stored (the person is linked). Anyone else is refused with a short toast
+   * and nothing changes.
    */
   async function allowOwner(ctx: BotContext, owner: PersonRecord | null, fallbackName?: string | null): Promise<boolean> {
     const entry: PersonEntry | undefined = owner ? people.findByEmail(owner.email) : undefined;
     if (owner && entry && ctx.from) {
-      if (owner.telegramId === ctx.from.id) return true;
-      if (owner.telegramId === null && ctx.from.username?.toLowerCase() === entry.telegramUsername.toLowerCase()) {
+      const stored = effectiveTelegramId(owner, entry);
+      if (stored === ctx.from.id) return true;
+      if (stored === null && entry.telegramId === ctx.from.id) {
         try {
-          await store.linkTelegram(owner.id, ctx.from.id);
+          await store.relinkTelegram(owner.id, owner.telegramId, ctx.from.id);
           logger.info({ event: 'person_linked' }, 'person linked');
           return true;
         } catch (error) {
