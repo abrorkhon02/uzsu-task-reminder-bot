@@ -165,6 +165,20 @@ Tests use a fake Linear client and an offline Telegram stub; network access is b
 
 `npm run smoke` checks a deployed setup (see `docs/DEPLOY.md`).
 
+## Run in Docker
+
+The image holds the compiled bot and the Prisma CLI, and runs `node dist/main.js` as the non-root `node` user. It needs no `.env` file inside; configuration comes from an env file passed at runtime (keys as in `.env.example`). It exposes no port: the bot uses Telegram long polling and only makes outbound connections.
+
+```sh
+docker build -t uzsu-task-reminder-bot:$(git rev-parse --short HEAD) .
+docker run --rm --env-file /path/to/task-reminder-bot.env uzsu-task-reminder-bot:<tag> npx prisma migrate deploy
+docker run -d --name task-reminder-bot --env-file /path/to/task-reminder-bot.env uzsu-task-reminder-bot:<tag>
+```
+
+Mount `config/people.json` and `config/departments.json` (server-only, never baked into the image) read-only into `/app/config/`.
+
+Run exactly one container per bot token. In Compose, the migration is the one-off `docker compose run --rm <service> npx prisma migrate deploy`; it is never part of the start command.
+
 ## Layout
 
 | Path | Contents |
